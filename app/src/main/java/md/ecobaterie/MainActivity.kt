@@ -34,6 +34,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         Notifications.createChannels(this)
         ChargeAlert.scheduleAll(this)
+        AppControl.updateGuard(this)
         lifecycleScope.launch(Dispatchers.IO) { HistoryStore.record(applicationContext) }
         setContent {
             EcoTheme {

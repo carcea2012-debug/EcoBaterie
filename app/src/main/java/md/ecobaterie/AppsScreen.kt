@@ -78,6 +78,8 @@ fun AppsScreen() {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
+        AppControlCard()
+
         if (!hasAccess) {
             ElevatedCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

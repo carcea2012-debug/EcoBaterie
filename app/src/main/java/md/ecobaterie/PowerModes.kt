@@ -201,6 +201,8 @@ object PowerModes {
         }
 
         Prefs(ctx).mode = mode
+        // În Ultra oprim imediat și aplicațiile controlate (dacă Shizuku e conectat).
+        if (mode == PowerMode.ULTRA) AppControl.stopAllNow(ctx)
         return ApplyResult(mode, applied.clean(), restored, needsAdvanced.clean(), failed.clean())
     }
 

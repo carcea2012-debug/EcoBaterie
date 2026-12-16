@@ -69,7 +69,37 @@ class Prefs(context: Context) {
             sp.edit().putString(KEY_HEAT_PREV, value.name).apply()
         }
 
+    /** Aplicațiile controlate automat (Restricționat / oprire forțată). */
+    var controlledApps: Set<String>
+        get() = sp.getStringSet(KEY_CONTROLLED, null)?.toSet() ?: emptySet()
+        set(value) {
+            sp.edit().putStringSet(KEY_CONTROLLED, value.toSet()).apply()
+        }
+
+    var autoRestrict: Boolean
+        get() = sp.getBoolean(KEY_AUTO_RESTRICT, false)
+        set(value) {
+            sp.edit().putBoolean(KEY_AUTO_RESTRICT, value).apply()
+        }
+
+    var autoStop: Boolean
+        get() = sp.getBoolean(KEY_AUTO_STOP, false)
+        set(value) {
+            sp.edit().putBoolean(KEY_AUTO_STOP, value).apply()
+        }
+
+    /** După câte secunde de la ieșire oprim aplicația. */
+    var stopDelaySec: Int
+        get() = sp.getInt(KEY_STOP_DELAY, 60)
+        set(value) {
+            sp.edit().putInt(KEY_STOP_DELAY, value).apply()
+        }
+
     private companion object {
+        const val KEY_CONTROLLED = "controlled_apps"
+        const val KEY_AUTO_RESTRICT = "auto_restrict"
+        const val KEY_AUTO_STOP = "auto_stop"
+        const val KEY_STOP_DELAY = "stop_delay_sec"
         const val KEY_AUTO_HEAT = "auto_heat"
         const val KEY_HEAT_ACTIVE = "heat_active"
         const val KEY_HEAT_PREV = "heat_prev_mode"

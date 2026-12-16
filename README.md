@@ -16,6 +16,11 @@ O aplicație Android simplă pentru economisirea bateriei. Interfața e în rom�
 - **Ultra automat la 40 °C** pornește Ultra când bateria ajunge la 40 °C și revine la modul de dinainte sub 37 °C. Are buton separat de pornire și oprire.
 - Permisiunea avansată e opțională și se dă o singură dată, de pe calculator: `adb shell pm grant md.ecobaterie android.permission.WRITE_SECURE_SETTINGS`
 
+**Control automat** (prin Shizuku, fără calculator)
+- Pune aplicațiile alese pe „Restricted” la baterie.
+- Le oprește forțat după ce ieși din ele (imediat, după 1 min sau după 5 min) și la stingerea ecranului.
+- Tot prin Shizuku poate acorda și permisiunea avansată pentru moduri, fără calculator.
+
 **Aplicații**
 - Arată ce aplicații au stat cel mai mult pe ecran în ultimele 24 de ore.
 - Atingi o aplicație și ajungi direct la pagina ei din Setări, unde o poți opri forțat sau îi poți restricționa bateria.

@@ -308,7 +308,7 @@ fun ModesScreen(battery: BatteryInfo?) {
             }
         }
 
-        AdvancedCard(advanced)
+        AdvancedCard(advanced, onChanged = { refreshState() })
     }
 
     if (showPicker) {
@@ -396,9 +396,11 @@ private fun ResultCard(r: ApplyResult) {
 }
 
 @Composable
-private fun AdvancedCard(granted: Boolean) {
+private fun AdvancedCard(granted: Boolean, onChanged: () -> Unit) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val shizuku = rememberShizukuState()
+    var message by remember { mutableStateOf<String?>(null) }
     ElevatedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Permisiune avansată *", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -411,8 +413,30 @@ private fun AdvancedCard(granted: Boolean) {
             } else {
                 Text(
                     "Android lasă unele setări (economisirea de sistem, animațiile, ecranul alb-negru, 60 Hz, " +
-                        "Always On Display) să fie schimbate doar după o aprobare dată o singură dată, de pe un calculator:",
+                        "Always On Display) să fie schimbate doar după o aprobare dată o singură dată.",
                     style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    "Varianta A, fără calculator, prin Shizuku:",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                ShizukuSetup(shizuku) { message = it }
+                if (shizuku.connected) {
+                    Button(onClick = {
+                        val ok = AppControl.grantSecureSettings(context)
+                        message = if (ok) "Gata! Permisiunea avansată e activă. Atinge modul activ ca să-l reaplici."
+                        else "Nu a mers. Repornește Shizuku și încearcă din nou."
+                        onChanged()
+                    }) { Text("Acordă permisiunea prin Shizuku") }
+                }
+                message?.let {
+                    Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                }
+                Text(
+                    "Varianta B, de pe un calculator:",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
                 )
                 Text(
                     "1. Pe telefon: Setări → Despre telefon → Informații software → atinge de 7 ori „Număr versiune”. " +
