@@ -95,30 +95,7 @@ class Prefs(context: Context) {
             sp.edit().putInt(KEY_STOP_DELAY, value).apply()
         }
 
-    /** Butonul rotund „Force stop” de pe ecran. */
-    var floatButton: Boolean
-        get() = sp.getBoolean(KEY_FLOAT, false)
-        set(value) {
-            sp.edit().putBoolean(KEY_FLOAT, value).apply()
-        }
-
-    /** Poziția butonului (pixeli de pe ecran); -1 = poziția implicită. */
-    var floatX: Int
-        get() = sp.getInt(KEY_FLOAT_X, -1)
-        set(value) {
-            sp.edit().putInt(KEY_FLOAT_X, value).apply()
-        }
-
-    var floatY: Int
-        get() = sp.getInt(KEY_FLOAT_Y, -1)
-        set(value) {
-            sp.edit().putInt(KEY_FLOAT_Y, value).apply()
-        }
-
     private companion object {
-        const val KEY_FLOAT = "float_button"
-        const val KEY_FLOAT_X = "float_x"
-        const val KEY_FLOAT_Y = "float_y"
         const val KEY_CONTROLLED = "controlled_apps"
         const val KEY_AUTO_RESTRICT = "auto_restrict"
         const val KEY_AUTO_STOP = "auto_stop"
