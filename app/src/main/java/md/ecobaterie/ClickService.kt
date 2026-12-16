@@ -1,26 +1,22 @@
 package md.ecobaterie
 
 import android.accessibilityservice.AccessibilityService
-import android.annotation.SuppressLint
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.graphics.Bitmap
-import android.view.Display
-import android.widget.FrameLayout
-import android.widget.ImageView
-import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
+import android.annotation.SuppressLint
+import android.app.ActivityOptions
 import android.app.KeyguardManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
-import android.graphics.drawable.GradientDrawable
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -29,26 +25,58 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.TypedValue
+import android.view.Display
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+import kotlin.math.max
+import kotlin.math.min
 
 sealed class ClickTask(val key: String, val packageName: String) {
     class ForceStop(packageName: String) : ClickTask("stop:$packageName", packageName)
     class Battery(packageName: String, val restricted: Boolean) : ClickTask("battery:$packageName", packageName)
 }
 
+/** Cercul verde din jurul camerei, cât lucrează auto-click-ul. */
+private class CameraRingView(context: Context, private val stroke: Float) : View(context) {
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.BLACK
+    }
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = stroke
+        color = Color.parseColor("#8CD99B")
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val radius = min(width, height) / 2f - stroke
+        canvas.drawCircle(width / 2f, height / 2f, radius, fill)
+        canvas.drawCircle(width / 2f, height / 2f, radius, ring)
+    }
+}
+
 /**
  * Auto-click: deschide pagina aplicației din Setări și apasă în locul tău
- * „Force stop” sau „Battery → Restricted”, apoi revine unde erai.
- * Nu citește nimic din alte aplicații; caută doar butoanele din Setări.
+ * „Force stop” sau „Battery → Restricted”, apoi o închide.
+ *
+ * Pagina se deschide, dacă telefonul permite, ca pop-up mic sus, lângă cameră; zona lui e
+ * acoperită cu imaginea a ce era acolo, iar restul ecranului rămâne liber. Dacă telefonul
+ * refuză pop-up-ul, tot ecranul e acoperit cu imaginea înghețată. Un cerc verde în jurul
+ * camerei arată că lucrează. Nu citește nimic din alte aplicații; caută doar butoanele din Setări.
  */
 class ClickService : AccessibilityService() {
 
@@ -81,22 +109,34 @@ class ClickService : AccessibilityService() {
             "Restricted", "Restricționat", "Restricționată", "Restricționare", "Ограничено", "С ограничениями",
         )
         private val OPTIMIZED = listOf("Optimized", "Optimizat", "Optimizată", "Оптимизировано")
+        private val CLOSE = listOf("Close", "Închide", "Închidere", "Закрыть")
 
         private const val NOTIFY_CHANNEL = "auto_click_done"
         private const val NOTIFY_ID = 3001
+
+        private const val POPUP_UNKNOWN = -1
+        private const val POPUP_REFUSED = 0
+        private const val POPUP_WORKS = 1
+        private const val RETRY_POPUP_MS = 6L * 60 * 60 * 1000
     }
 
     private val queue = LinkedBlockingQueue<ClickTask>()
     private val queued: MutableSet<String> = Collections.synchronizedSet(HashSet())
     private var worker: Thread? = null
     private val main = Handler(Looper.getMainLooper())
-    private var cover: View? = null
-    private var coverText: TextView? = null
-    private var coverImage: Bitmap? = null
-    private var pulse: ObjectAnimator? = null
 
-    // Folosite doar din firul de lucru:
+    // Ferestrele noastre (folosite doar pe firul principal):
+    private var cover: View? = null
+    private var coverImageView: ImageView? = null
+    private var coverText: TextView? = null
+    private var ring: View? = null
+    private var ringPulse: ObjectAnimator? = null
+
+    // Starea lotului curent (folosită doar din firul de lucru):
     private var coverShown = false
+    private var batchShot: Bitmap? = null
+    private var coverRect: Rect? = null // null = tot ecranul
+    private var popupMode = false
     private val doneStopped = mutableListOf<String>()
     private val doneBattery = mutableListOf<String>()
 
@@ -128,10 +168,152 @@ class ClickService : AccessibilityService() {
         worker = null
         queue.clear()
         queued.clear()
-        hideCover()
+        hideOverlays(null)
     }
 
-    // ---------- Fereastra care acoperă Setările cât lucrează auto-click-ul ----------
+    /** Pune o sarcină la coadă (fără dubluri). */
+    fun enqueue(task: ClickTask): Boolean {
+        if (!queued.add(task.key)) return true
+        return queue.offer(task)
+    }
+
+    // ---------- Bucla de lucru ----------
+
+    private fun loop() {
+        while (!Thread.currentThread().isInterrupted) {
+            val task = try {
+                queue.take()
+            } catch (e: InterruptedException) {
+                break
+            }
+            try {
+                waitUntilUsable()
+                val name = appLabel(task.packageName) ?: task.packageName
+                val text = when (task) {
+                    is ClickTask.ForceStop -> "Opresc $name…"
+                    is ClickTask.Battery -> if (task.restricted) "Pun $name pe Restricted…" else "Pun $name pe Optimized…"
+                }
+                if (!coverShown) {
+                    // O singură captură pe tot lotul; acoperirea apare înainte de Setări.
+                    val shot = captureScreen()
+                    batchShot = shot
+                    coverRect = if (shot != null && popupState() == POPUP_WORKS) coverAround(popupRequestRect()) else null
+                    showCover(coverRect, shot, text)
+                    showRing()
+                    coverShown = true
+                    Thread.sleep(250)
+                } else {
+                    updateCoverText(text)
+                }
+                when (task) {
+                    is ClickTask.ForceStop -> if (doForceStop(task.packageName)) doneStopped += name
+                    is ClickTask.Battery -> if (doBattery(task.packageName, task.restricted)) {
+                        doneBattery += "$name → " + if (task.restricted) "Restricted" else "Optimized"
+                    }
+                }
+                Thread.sleep(400)
+            } catch (e: InterruptedException) {
+                break
+            } catch (e: Exception) {
+                // O sarcină eșuată nu le blochează pe celelalte.
+            } finally {
+                queued.remove(task.key)
+                if (queue.isEmpty()) {
+                    hideOverlays(batchShot)
+                    batchShot = null
+                    coverRect = null
+                    coverShown = false
+                    notifyDone()
+                }
+            }
+        }
+    }
+
+    /** Setările nu se pot apăsa cu ecranul stins sau blocat: așteptăm deblocarea. */
+    private fun waitUntilUsable() {
+        val power = getSystemService(PowerManager::class.java)
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        var waited = false
+        while (power?.isInteractive == false || keyguard?.isKeyguardLocked == true) {
+            waited = true
+            Thread.sleep(1_000)
+        }
+        if (waited) Thread.sleep(1_500)
+    }
+
+    // ---------- Pop-up: dacă telefonul îl acceptă (ținem minte rezultatul) ----------
+
+    private fun clickPrefs() = getSharedPreferences("auto_click", Context.MODE_PRIVATE)
+
+    private fun popupState(): Int {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return POPUP_REFUSED
+        val prefs = clickPrefs()
+        val state = prefs.getInt("popup", POPUP_UNKNOWN)
+        // Dacă a fost refuzat, reîncercăm din când în când (poate ai pornit între timp opțiunea).
+        if (state == POPUP_REFUSED && System.currentTimeMillis() - prefs.getLong("popup_at", 0L) > RETRY_POPUP_MS) {
+            return POPUP_UNKNOWN
+        }
+        return state
+    }
+
+    private fun savePopupState(state: Int) {
+        clickPrefs().edit().putInt("popup", state).putLong("popup_at", System.currentTimeMillis()).apply()
+    }
+
+    private fun windowManager(): WindowManager? = getSystemService(WindowManager::class.java)
+
+    private fun screenBounds(): Rect {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            windowManager()?.let { return Rect(it.maximumWindowMetrics.bounds) }
+        }
+        val metrics = resources.displayMetrics
+        return Rect(0, 0, metrics.widthPixels, metrics.heightPixels)
+    }
+
+    /** Zona camerei frontale (decupajul din ecran), sau o estimare sus la mijloc. */
+    private fun cameraRect(): Rect {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val cutout = windowManager()?.maximumWindowMetrics?.windowInsets?.displayCutout
+                cutout?.boundingRects?.firstOrNull { it.top < dp(120f) && !it.isEmpty }?.let { return Rect(it) }
+            } catch (e: Exception) {
+                // fără informații despre decupaj
+            }
+        }
+        val centerX = screenBounds().width() / 2
+        val radius = dp(12f)
+        return Rect(centerX - radius, dp(12f), centerX + radius, dp(12f) + 2 * radius)
+    }
+
+    /** Unde cerem pop-up-ul: mic, sus la mijloc, chiar sub cameră. */
+    private fun popupRequestRect(): Rect {
+        val screen = screenBounds()
+        val width = (screen.width() * 0.5f).toInt()
+        val height = (screen.height() * 0.32f).toInt()
+        val left = (screen.width() - width) / 2
+        val top = cameraRect().bottom + dp(12f)
+        return Rect(left, top, left + width, top + height)
+    }
+
+    /** Zona acoperită: pop-up-ul plus o margine (bara lui de titlu, ajustările sistemului). */
+    private fun coverAround(rect: Rect): Rect {
+        val screen = screenBounds()
+        val marginX = (rect.width() * 0.15f).toInt()
+        val marginY = (rect.height() * 0.15f).toInt() + dp(24f)
+        val result = Rect(rect.left - marginX, rect.top - marginY, rect.right + marginX, rect.bottom + marginY)
+        if (!result.intersect(screen)) return Rect(screen)
+        return result
+    }
+
+    private fun settingsWindowBounds(): Rect? = try {
+        windows.firstOrNull { w ->
+            w.root?.packageName?.toString()?.contains("settings", ignoreCase = true) == true
+        }?.let { w -> Rect().also { w.getBoundsInScreen(it) } }
+    } catch (e: Exception) {
+        null
+    }
+
+    // ---------- Acoperirea și cercul ----------
 
     private fun dp(value: Float): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics).toInt()
@@ -173,111 +355,153 @@ class ClickService : AccessibilityService() {
         return result
     }
 
-    private fun pulsingDot(): View = View(this).apply {
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(Color.parseColor("#8CD99B"))
+    private fun overlayParams(rect: Rect?, touchable: Boolean): WindowManager.LayoutParams {
+        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        if (!touchable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        val params = WindowManager.LayoutParams(
+            rect?.width() ?: WindowManager.LayoutParams.MATCH_PARENT,
+            rect?.height() ?: WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            flags,
+            if (touchable) PixelFormat.OPAQUE else PixelFormat.TRANSLUCENT,
+        )
+        params.gravity = Gravity.TOP or Gravity.START
+        params.x = rect?.left ?: 0
+        params.y = rect?.top ?: 0
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
-        pulse = ObjectAnimator.ofFloat(this, View.ALPHA, 1f, 0.2f).apply {
-            duration = 600
-            repeatMode = ValueAnimator.REVERSE
-            repeatCount = ValueAnimator.INFINITE
-            start()
-        }
+        return params
+    }
+
+    /** Partea din captură care corespunde zonei acoperite. */
+    private fun cropFor(shot: Bitmap, rect: Rect?): Bitmap {
+        if (rect == null) return shot
+        val area = Rect(rect)
+        if (!area.intersect(0, 0, shot.width, shot.height) || area.isEmpty) return shot
+        return Bitmap.createBitmap(shot, area.left, area.top, area.width(), area.height())
     }
 
     /**
-     * Acoperă Setările cât lucrează auto-click-ul. Cu [shot]: imaginea înghețată a ecranului tău
-     * și un punct verde mic în colț (pare că nu se întâmplă nimic). Fără: ecran negru cu text.
+     * [rect] = zona acoperită (null = tot ecranul). Cu [shot]: imaginea a ce era acolo,
+     * deci nu se vede nimic schimbat. Fără captură: ecran negru cu un text scurt.
      */
-    private fun showCover(text: String, shot: Bitmap?) {
+    private fun showCover(rect: Rect?, shot: Bitmap?, text: String) {
+        val message = text
         main.post {
-            if (cover == null) {
-                try {
-                    val layout: View = if (shot != null) {
-                        FrameLayout(this).apply {
-                            setBackgroundColor(Color.BLACK)
-                            addView(
-                                ImageView(this@ClickService).apply {
-                                    setImageBitmap(shot)
-                                    scaleType = ImageView.ScaleType.FIT_XY
-                                },
-                                FrameLayout.LayoutParams(
-                                    FrameLayout.LayoutParams.MATCH_PARENT,
-                                    FrameLayout.LayoutParams.MATCH_PARENT,
-                                ),
-                            )
-                            addView(
-                                pulsingDot(),
-                                FrameLayout.LayoutParams(dp(10f), dp(10f), Gravity.TOP or Gravity.END).apply {
-                                    topMargin = dp(40f)
-                                    marginEnd = dp(14f)
-                                },
-                            )
-                        }.also { coverImage = shot }
-                    } else {
-                        val label = TextView(this).apply {
-                            setTextColor(Color.parseColor("#E6E6E6"))
-                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-                            gravity = Gravity.CENTER
-                        }
-                        coverText = label
-                        LinearLayout(this).apply {
-                            orientation = LinearLayout.VERTICAL
-                            gravity = Gravity.CENTER
-                            setBackgroundColor(Color.BLACK)
-                            addView(pulsingDot(), LinearLayout.LayoutParams(dp(18f), dp(18f)))
-                            addView(
-                                label,
-                                LinearLayout.LayoutParams(
-                                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                                ).apply { topMargin = dp(16f) },
-                            )
-                        }
+            if (cover != null) return@post
+            try {
+                val view: View = if (shot != null) {
+                    ImageView(this).apply {
+                        setImageBitmap(cropFor(shot, rect))
+                        scaleType = ImageView.ScaleType.FIT_XY
+                        setBackgroundColor(Color.BLACK)
+                    }.also { coverImageView = it }
+                } else {
+                    val label = TextView(this).apply {
+                        setTextColor(Color.parseColor("#E6E6E6"))
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                        gravity = Gravity.CENTER
+                        this.text = message
                     }
-                    val params = WindowManager.LayoutParams(
-                        WindowManager.LayoutParams.MATCH_PARENT,
-                        WindowManager.LayoutParams.MATCH_PARENT,
-                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                        PixelFormat.OPAQUE,
-                    )
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        params.layoutInDisplayCutoutMode =
-                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    coverText = label
+                    LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER
+                        setBackgroundColor(Color.BLACK)
+                        addView(
+                            label,
+                            LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.WRAP_CONTENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT,
+                            ),
+                        )
                     }
-                    getSystemService(WindowManager::class.java)?.addView(layout, params)
-                    cover = layout
-                } catch (e: Exception) {
-                    pulse?.cancel()
-                    pulse = null
-                    cover = null
-                    coverText = null
-                    coverImage = null
                 }
+                windowManager()?.addView(view, overlayParams(rect, touchable = true))
+                cover = view
+            } catch (e: Exception) {
+                cover = null
+                coverImageView = null
+                coverText = null
             }
-            coverText?.text = text
         }
     }
 
-    private fun hideCover() {
+    private fun updateCoverText(text: String) {
+        main.post { coverText?.text = text }
+    }
+
+    /** Mută acoperirea peste noua zonă (sau pe tot ecranul) și re-decupează imaginea. */
+    private fun moveCover(rect: Rect?) {
+        coverRect = rect
+        val shot = batchShot
         main.post {
-            pulse?.cancel()
-            pulse = null
+            val view = cover ?: return@post
+            try {
+                windowManager()?.updateViewLayout(view, overlayParams(rect, touchable = true))
+                if (shot != null) coverImageView?.setImageBitmap(cropFor(shot, rect))
+            } catch (e: Exception) {
+                // fereastra a fost deja scoasă
+            }
+        }
+    }
+
+    private fun showRing() {
+        val camera = cameraRect()
+        main.post {
+            if (ring != null) return@post
+            try {
+                val size = max(camera.width(), camera.height()) + 2 * dp(9f)
+                val view = CameraRingView(this, dp(2.5f).toFloat().coerceAtLeast(3f))
+                val area = Rect(
+                    camera.centerX() - size / 2,
+                    camera.centerY() - size / 2,
+                    camera.centerX() - size / 2 + size,
+                    camera.centerY() - size / 2 + size,
+                )
+                windowManager()?.addView(view, overlayParams(area, touchable = false))
+                ringPulse = ObjectAnimator.ofFloat(view, View.ALPHA, 1f, 0.35f).apply {
+                    duration = 600
+                    repeatMode = ValueAnimator.REVERSE
+                    repeatCount = ValueAnimator.INFINITE
+                    start()
+                }
+                ring = view
+            } catch (e: Exception) {
+                ring = null
+            }
+        }
+    }
+
+    private fun hideOverlays(shot: Bitmap?) {
+        main.post {
+            ringPulse?.cancel()
+            ringPulse = null
+            val wm = windowManager()
+            ring?.let {
+                try {
+                    wm?.removeView(it)
+                } catch (e: Exception) {
+                    // deja scos
+                }
+            }
             cover?.let {
                 try {
-                    getSystemService(WindowManager::class.java)?.removeView(it)
+                    wm?.removeView(it)
                 } catch (e: Exception) {
                     // deja scoasă
                 }
             }
+            ring = null
             cover = null
+            coverImageView = null
             coverText = null
-            coverImage?.recycle()
-            coverImage = null
+            shot?.recycle()
         }
     }
 
@@ -312,71 +536,9 @@ class ClickService : AccessibilityService() {
         }
     }
 
-    /** Pune o sarcină la coadă (fără dubluri). */
-    fun enqueue(task: ClickTask): Boolean {
-        if (!queued.add(task.key)) return true
-        return queue.offer(task)
-    }
-
-    private fun loop() {
-        while (!Thread.currentThread().isInterrupted) {
-            val task = try {
-                queue.take()
-            } catch (e: InterruptedException) {
-                break
-            }
-            try {
-                waitUntilUsable()
-                val name = appLabel(task.packageName) ?: task.packageName
-                val text = when (task) {
-                    is ClickTask.ForceStop -> "Opresc $name…"
-                    is ClickTask.Battery -> if (task.restricted) "Pun $name pe Restricted…" else "Pun $name pe Optimized…"
-                }
-                if (!coverShown) {
-                    // O singură captură pe tot lotul; acoperirea apare înainte de Setări.
-                    showCover(text, captureScreen())
-                    coverShown = true
-                    Thread.sleep(250)
-                } else {
-                    showCover(text, null)
-                }
-                when (task) {
-                    is ClickTask.ForceStop -> if (doForceStop(task.packageName)) doneStopped += name
-                    is ClickTask.Battery -> if (doBattery(task.packageName, task.restricted)) {
-                        doneBattery += "$name → " + if (task.restricted) "Restricted" else "Optimized"
-                    }
-                }
-                Thread.sleep(400)
-            } catch (e: InterruptedException) {
-                break
-            } catch (e: Exception) {
-                // O sarcină eșuată nu le blochează pe celelalte.
-            } finally {
-                queued.remove(task.key)
-                if (queue.isEmpty()) {
-                    hideCover()
-                    coverShown = false
-                    notifyDone()
-                }
-            }
-        }
-    }
-
-    /** Setările nu se pot apăsa cu ecranul stins sau blocat: așteptăm deblocarea. */
-    private fun waitUntilUsable() {
-        val power = getSystemService(PowerManager::class.java)
-        val keyguard = getSystemService(KeyguardManager::class.java)
-        var waited = false
-        while (power?.isInteractive == false || keyguard?.isKeyguardLocked == true) {
-            waited = true
-            Thread.sleep(1_000)
-        }
-        if (waited) Thread.sleep(1_500)
-    }
-
     // ---------- Sarcini ----------
 
-    /** Întoarce true dacă aplicația a fost oprită (sau era deja oprită). */
+    /** Întoarce true dacă aplicația a fost oprită. */
     private fun doForceStop(packageName: String): Boolean {
         if (!openAppInfo(packageName)) return false
         val button = waitFor(4_000) { findExact(FORCE_STOP) }
@@ -428,26 +590,53 @@ class ClickService : AccessibilityService() {
 
     // ---------- Ajutoare ----------
 
-    /** Deschide pagina aplicației și verifică să fie chiar aplicația cerută. */
+    /**
+     * Deschide pagina aplicației (ca pop-up mic lângă cameră, dacă telefonul permite)
+     * și verifică să fie chiar aplicația cerută.
+     */
     private fun openAppInfo(packageName: String): Boolean {
         val label = appLabel(packageName)
+        val tryPopup = popupState() != POPUP_REFUSED
+        var flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+            Intent.FLAG_ACTIVITY_NO_ANIMATION or
+            Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+        // Pop-up-ul cere o sarcină nouă; altfel curățăm sarcina Setărilor existentă.
+        flags = flags or (if (tryPopup) Intent.FLAG_ACTIVITY_MULTIPLE_TASK else Intent.FLAG_ACTIVITY_CLEAR_TASK)
         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
-            .addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_CLEAR_TASK or
-                    Intent.FLAG_ACTIVITY_NO_ANIMATION or
-                    Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
-            )
+            .addFlags(flags)
+        popupMode = false
         try {
-            startActivity(intent)
+            if (tryPopup) {
+                val options = ActivityOptions.makeBasic().setLaunchBounds(popupRequestRect())
+                startActivity(intent, options.toBundle())
+            } else {
+                startActivity(intent)
+            }
         } catch (e: Exception) {
             return false
         }
-        if (label == null) {
+
+        val ok = if (label == null) {
             Thread.sleep(1_200)
-            return true
+            true
+        } else {
+            waitFor(4_000) { findExact(listOf(label)) } != null
         }
-        val ok = waitFor(4_000) { findExact(listOf(label)) } != null
+
+        if (tryPopup) {
+            val bounds = settingsWindowBounds()
+            if (bounds != null && !bounds.isEmpty) {
+                val isPopup = bounds.height() < screenBounds().height() * 0.8f
+                savePopupState(if (isPopup) POPUP_WORKS else POPUP_REFUSED)
+                popupMode = isPopup
+                val covered = coverRect
+                if (!isPopup && covered != null) {
+                    moveCover(null) // telefonul a deschis pe tot ecranul: acoperim tot
+                } else if (isPopup && covered != null && !covered.contains(bounds)) {
+                    moveCover(coverAround(bounds))
+                }
+            }
+        }
         if (!ok) back()
         return ok
     }
@@ -516,7 +705,18 @@ class ClickService : AccessibilityService() {
         return null
     }
 
+    /**
+     * „Înapoi” doar dacă Setările sunt fereastra activă. În modul pop-up, dacă între timp
+     * ai atins aplicația ta, nu apăsăm Înapoi în ea: închidem pop-up-ul din butonul lui.
+     */
     private fun back() {
+        if (popupMode) {
+            val active = rootInActiveWindow?.packageName?.toString()
+            if (active == null || !active.contains("settings", ignoreCase = true)) {
+                findExact(CLOSE)?.let { clickableOf(it)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+                return
+            }
+        }
         performGlobalAction(GLOBAL_ACTION_BACK)
     }
 

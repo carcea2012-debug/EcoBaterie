@@ -12,8 +12,8 @@ android {
         applicationId = "md.ecobaterie"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.4"
+        versionCode = 6
+        versionName = "1.5"
     }
 
     // Cheie fixă, ca fiecare versiune nouă să se instaleze peste cea veche.

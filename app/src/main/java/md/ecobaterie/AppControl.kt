@@ -303,6 +303,8 @@ class AppGuardService : Service() {
             if (event.eventType != EVENT_RESUMED || event.timeStamp <= lastEventTime) continue
             lastEventTime = event.timeStamp
             val pkg = event.packageName ?: continue
+            // Setările deschise de auto-click și EcoBaterie însăși nu înseamnă că ai ieșit din aplicație.
+            if (pkg == "com.android.settings" || pkg == packageName) continue
             if (pkg == current) continue
             current?.let { leftAt[it] = event.timeStamp }
             current = pkg
