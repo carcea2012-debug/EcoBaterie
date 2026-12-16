@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit
 class HistoryWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     override fun doWork(): Result {
         HistoryStore.record(applicationContext)
+        CpuHistory.record(applicationContext)
         HeatGuard.check(applicationContext)
         return Result.success()
     }
@@ -31,6 +32,7 @@ class HistoryWorker(context: Context, params: WorkerParameters) : Worker(context
 class ChargeCheckWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     override fun doWork(): Result {
         HistoryStore.record(applicationContext)
+        CpuHistory.record(applicationContext)
         ChargeAlert.check(applicationContext)
         HeatGuard.check(applicationContext)
         return Result.success()

@@ -80,6 +80,7 @@ fun BatteryScreen(battery: BatteryInfo?) {
         } else {
             StatusCard(battery)
             HistoryCard(history, battery)
+            CpuCard()
         }
         ChargeAlertCard()
     }
