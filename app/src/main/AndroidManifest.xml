@@ -13,6 +13,12 @@
         android:name="android.permission.WRITE_SETTINGS"
         tools:ignore="ProtectedPermissions" />
 
+    <!-- Opțională: economisirea de sistem, animații, alb-negru, 60 Hz, AOD.
+         Se acordă o singură dată: adb shell pm grant md.ecobaterie android.permission.WRITE_SECURE_SETTINGS -->
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+
     <!-- Ca să putem afișa numele și iconița aplicațiilor din listă -->
     <queries>
         <intent>
@@ -39,6 +45,24 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Ecranul de start al modului Ultra. Dezactivat până pornești Ultra. -->
+        <activity
+            android:name=".UltraHomeActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="EcoBaterie Ultra"
+            android:launchMode="singleTask"
+            android:stateNotNeeded="true"
+            android:excludeFromRecents="true"
+            android:clearTaskOnLaunch="true"
+            android:theme="@style/Theme.EcoBaterie.Ultra">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
     </application>

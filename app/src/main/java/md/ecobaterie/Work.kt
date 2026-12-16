@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit
 class HistoryWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     override fun doWork(): Result {
         HistoryStore.record(applicationContext)
+        HeatGuard.check(applicationContext)
         return Result.success()
     }
 }
@@ -31,7 +32,81 @@ class ChargeCheckWorker(context: Context, params: WorkerParameters) : Worker(con
     override fun doWork(): Result {
         HistoryStore.record(applicationContext)
         ChargeAlert.check(applicationContext)
+        HeatGuard.check(applicationContext)
         return Result.success()
+    }
+}
+
+/** Verificare de temperatură, programată des doar cât telefonul e cald. */
+class HeatCheckWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
+    override fun doWork(): Result {
+        HeatGuard.check(applicationContext)
+        return Result.success()
+    }
+}
+
+/**
+ * Ultra automat la căldură: la 40 °C trece pe Ultra, iar sub 37 °C revine la modul de dinainte.
+ * Diferența de 3 grade evită comutarea înainte-înapoi când temperatura stă în jur de 40 °C.
+ */
+object HeatGuard {
+    const val HOT_C = 40f
+    const val COOL_C = 37f
+    private const val WATCH_FROM_C = 35f
+    private const val FOLLOW_UP = "heat_follow_up"
+
+    fun enable(context: Context) {
+        Prefs(context).autoHeat = true
+        checkSoon(context, 0)
+    }
+
+    fun disable(context: Context) {
+        val prefs = Prefs(context)
+        prefs.autoHeat = false
+        WorkManager.getInstance(context).cancelUniqueWork(FOLLOW_UP)
+        if (prefs.heatActive) {
+            prefs.heatActive = false
+            if (prefs.mode == PowerMode.ULTRA) PowerModes.apply(context, prefs.heatPreviousMode)
+        }
+    }
+
+    fun checkSoon(context: Context, delaySeconds: Long) {
+        val request = OneTimeWorkRequestBuilder<HeatCheckWorker>()
+            .setInitialDelay(delaySeconds, TimeUnit.SECONDS)
+            .build()
+        WorkManager.getInstance(context)
+            .enqueueUniqueWork(FOLLOW_UP, ExistingWorkPolicy.REPLACE, request)
+    }
+
+    fun check(context: Context) {
+        val prefs = Prefs(context)
+        if (!prefs.autoHeat) return
+        val info = Battery.read(context) ?: return
+        val temp = info.temperatureC
+
+        if (!prefs.heatActive && temp >= HOT_C) {
+            val previous = prefs.mode
+            prefs.heatPreviousMode = previous
+            prefs.heatActive = true
+            if (previous != PowerMode.ULTRA) PowerModes.apply(context, PowerMode.ULTRA)
+            Notifications.heat(
+                context,
+                "Telefonul e fierbinte: ${fmt1(temp)} °C",
+                "Am pornit modul Ultra ca să se răcească. Revin la ${previous.title} sub ${COOL_C.toInt()} °C.",
+            )
+        } else if (prefs.heatActive && temp <= COOL_C) {
+            prefs.heatActive = false
+            val back = prefs.heatPreviousMode
+            if (prefs.mode == PowerMode.ULTRA && back != PowerMode.ULTRA) PowerModes.apply(context, back)
+            Notifications.heat(
+                context,
+                "S-a răcit: ${fmt1(temp)} °C",
+                "Am revenit la modul ${back.title}.",
+            )
+        }
+
+        // Cât timp e cald, verificăm la 2 minute; altfel ajunge verificarea obișnuită de 15 minute.
+        if (prefs.heatActive || temp >= WATCH_FROM_C) checkSoon(context, 120)
     }
 }
 
@@ -107,17 +182,54 @@ object ChargeAlert {
 
 object Notifications {
     private const val CHANNEL_CHARGE = "charge_alert"
+    private const val CHANNEL_HEAT = "heat_alert"
     private const val ID_CHARGE = 1001
+    private const val ID_HEAT = 1002
 
     fun createChannels(context: Context) {
-        val channel = NotificationChannel(
+        val charge = NotificationChannel(
             CHANNEL_CHARGE,
             "Alertă de încărcare",
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
             description = "Te anunță când bateria atinge limita de încărcare aleasă"
         }
-        context.getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
+        val heat = NotificationChannel(
+            CHANNEL_HEAT,
+            "Ultra automat la căldură",
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = "Te anunță când modul Ultra pornește sau se oprește din cauza temperaturii"
+        }
+        context.getSystemService(NotificationManager::class.java)?.createNotificationChannels(listOf(charge, heat))
+    }
+
+    @SuppressLint("MissingPermission")
+    fun heat(context: Context, title: String, text: String) {
+        val manager = NotificationManagerCompat.from(context)
+        if (!manager.areNotificationsEnabled()) return
+        createChannels(context)
+        val openApp = PendingIntent.getActivity(
+            context,
+            1,
+            Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_HEAT)
+            .setSmallIcon(R.drawable.ic_stat_battery)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setContentIntent(openApp)
+            .setAutoCancel(true)
+            .build()
+        try {
+            manager.notify(ID_HEAT, notification)
+        } catch (e: SecurityException) {
+            // Permisiunea pentru notificări a fost retrasă între timp.
+        }
     }
 
     @SuppressLint("MissingPermission")

@@ -58,7 +58,7 @@ fun SaveScreen() {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Text("Economisire", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Text("Unelte", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         ScreenCard()
         ShortcutsCard()
         TipsCard()

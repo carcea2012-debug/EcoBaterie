@@ -12,13 +12,27 @@ android {
         applicationId = "md.ecobaterie"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
+    }
+
+    // Cheie fixă, ca fiecare versiune nouă să se instaleze peste cea veche.
+    signingConfigs {
+        create("eco") {
+            storeFile = file("ecobaterie.keystore")
+            storePassword = "ecobaterie"
+            keyAlias = "ecobaterie"
+            keyPassword = "ecobaterie"
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("eco")
+        }
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("eco")
         }
     }
 

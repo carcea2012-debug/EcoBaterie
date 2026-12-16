@@ -9,6 +9,13 @@ O aplicație Android simplă pentru economisirea bateriei. Interfața e în rom�
 - Desenează un grafic pentru ultimele 24 de ore și calculează consumul mediu (% pe oră) și autonomia estimată.
 - Trimite o alertă când bateria ajunge la limita aleasă (60–100%, implicit 80%), ca să scoți încărcătorul la timp.
 
+**Moduri** (separate de cele Samsung)
+- **Normal** îți pune înapoi exact setările pe care le aveai înainte.
+- **Economic** setează luminozitatea la 40% și stingerea ecranului la 30 s. Oprește rotirea automată și, cu permisiunea avansată, pornește economisirea de sistem, reduce animațiile, trece ecranul la 60 Hz și oprește Always On Display.
+- **Ultra** setează luminozitatea la 15% și stingerea ecranului la 15 s. Oprește vibrațiile și sunetele la atingere și, cu permisiunea avansată, face ecranul alb-negru și oprește animațiile. În plus, folosește un ecran de start negru, doar cu până la 6 aplicații alese.
+- **Ultra automat la 40 °C** pornește Ultra când bateria ajunge la 40 °C și revine la modul de dinainte sub 37 °C. Are buton separat de pornire și oprire.
+- Permisiunea avansată e opțională și se dă o singură dată, de pe calculator: `adb shell pm grant md.ecobaterie android.permission.WRITE_SECURE_SETTINGS`
+
 **Aplicații**
 - Arată ce aplicații au stat cel mai mult pe ecran în ultimele 24 de ore.
 - Atingi o aplicație și ajungi direct la pagina ei din Setări, unde o poți opri forțat sau îi poți restricționa bateria.

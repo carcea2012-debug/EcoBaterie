@@ -26,9 +26,58 @@ class Prefs(context: Context) {
             sp.edit().putBoolean(KEY_NOTIFIED, value).apply()
         }
 
+    /** Modul EcoBaterie activ. */
+    var mode: PowerMode
+        get() = PowerMode.entries.firstOrNull { it.name == sp.getString(KEY_MODE, null) } ?: PowerMode.NORMAL
+        set(value) {
+            sp.edit().putString(KEY_MODE, value.name).apply()
+        }
+
+    /** Dacă modul Ultra folosește ecranul de start minimalist. */
+    var ultraHome: Boolean
+        get() = sp.getBoolean(KEY_ULTRA_HOME, true)
+        set(value) {
+            sp.edit().putBoolean(KEY_ULTRA_HOME, value).apply()
+        }
+
+    /** Aplicațiile alese pentru ecranul Ultra; null = încă nealese (folosim telefonul și mesajele). */
+    var ultraApps: Set<String>?
+        get() = if (sp.contains(KEY_ULTRA_APPS)) sp.getStringSet(KEY_ULTRA_APPS, null)?.toSet() else null
+        set(value) {
+            if (value == null) sp.edit().remove(KEY_ULTRA_APPS).apply()
+            else sp.edit().putStringSet(KEY_ULTRA_APPS, value.toSet()).apply()
+        }
+
+    /** Ultra automat când bateria ajunge la 40 °C. */
+    var autoHeat: Boolean
+        get() = sp.getBoolean(KEY_AUTO_HEAT, false)
+        set(value) {
+            sp.edit().putBoolean(KEY_AUTO_HEAT, value).apply()
+        }
+
+    /** True cât timp Ultra e pornit din cauza căldurii. */
+    var heatActive: Boolean
+        get() = sp.getBoolean(KEY_HEAT_ACTIVE, false)
+        set(value) {
+            sp.edit().putBoolean(KEY_HEAT_ACTIVE, value).apply()
+        }
+
+    /** Modul la care revenim după ce telefonul se răcește. */
+    var heatPreviousMode: PowerMode
+        get() = PowerMode.entries.firstOrNull { it.name == sp.getString(KEY_HEAT_PREV, null) } ?: PowerMode.NORMAL
+        set(value) {
+            sp.edit().putString(KEY_HEAT_PREV, value.name).apply()
+        }
+
     private companion object {
+        const val KEY_AUTO_HEAT = "auto_heat"
+        const val KEY_HEAT_ACTIVE = "heat_active"
+        const val KEY_HEAT_PREV = "heat_prev_mode"
         const val KEY_ENABLED = "alert_enabled"
         const val KEY_THRESHOLD = "alert_threshold"
         const val KEY_NOTIFIED = "alert_notified"
+        const val KEY_MODE = "power_mode"
+        const val KEY_ULTRA_HOME = "ultra_home"
+        const val KEY_ULTRA_APPS = "ultra_apps"
     }
 }

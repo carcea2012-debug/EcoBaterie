@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -44,8 +45,9 @@ class MainActivity : ComponentActivity() {
 
 private enum class Tab(val label: String) {
     BATTERY("Baterie"),
+    MODES("Moduri"),
     APPS("Aplicații"),
-    SAVE("Economisire"),
+    TOOLS("Unelte"),
 }
 
 @Composable
@@ -60,6 +62,18 @@ fun EcoApp() {
         if (plugged && Prefs(context).alertEnabled) ChargeAlert.checkSoon(context, 0)
     }
 
+    // Ultra automat la căldură: cu aplicația deschisă reacționăm imediat când temperatura trece pragurile.
+    val heatZone = battery?.temperatureC?.let { t ->
+        when {
+            t >= HeatGuard.HOT_C -> 2
+            t <= HeatGuard.COOL_C -> 0
+            else -> 1
+        }
+    }
+    LaunchedEffect(heatZone) {
+        if (heatZone != null && Prefs(context).autoHeat) HeatGuard.checkSoon(context, 0)
+    }
+
     Scaffold(
         bottomBar = {
             NavigationBar {
@@ -70,8 +84,9 @@ fun EcoApp() {
                         icon = {
                             when (t) {
                                 Tab.BATTERY -> Icon(painterResource(R.drawable.ic_stat_battery), contentDescription = null)
+                                Tab.MODES -> Icon(painterResource(R.drawable.ic_leaf), contentDescription = null)
                                 Tab.APPS -> Icon(Icons.AutoMirrored.Filled.List, contentDescription = null)
-                                Tab.SAVE -> Icon(painterResource(R.drawable.ic_leaf), contentDescription = null)
+                                Tab.TOOLS -> Icon(Icons.Filled.Build, contentDescription = null)
                             }
                         },
                         label = { Text(t.label) },
@@ -87,8 +102,9 @@ fun EcoApp() {
         ) {
             when (tab) {
                 Tab.BATTERY -> BatteryScreen(battery)
+                Tab.MODES -> ModesScreen(battery)
                 Tab.APPS -> AppsScreen()
-                Tab.SAVE -> SaveScreen()
+                Tab.TOOLS -> SaveScreen()
             }
         }
     }
