@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">EcoBaterie</string>
+    <string name="accessibility_label">EcoBaterie auto-click</string>
+    <string name="accessibility_description">Apasă în locul tău „Force stop” și „Restricted” în Setări, doar pentru aplicațiile pe care le-ai ales în EcoBaterie. Nu citește și nu trimite nimic din ce scrii sau vezi în alte aplicații.</string>
 </resources>

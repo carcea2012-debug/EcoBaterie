@@ -163,6 +163,52 @@ fun ShizukuSetup(state: ShizukuState, onMessage: (String) -> Unit) {
     }
 }
 
+/** Alegerea metodei: auto-click (fără alte aplicații) sau Shizuku (invizibil). */
+@Composable
+private fun ControlMethodSetup(shizuku: ShizukuState, clickOn: Boolean, onMessage: (String) -> Unit) {
+    val context = LocalContext.current
+    var showShizuku by remember { mutableStateOf(false) }
+    when {
+        shizuku.connected -> Text(
+            "✓ Metodă: Shizuku (invizibil)",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        clickOn -> Text(
+            "✓ Metodă: auto-click. Când oprește o aplicație, vezi o clipă un ecran negru cu un punct verde.",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        else -> {
+            Text(
+                "Pornește auto-click-ul (o singură dată):",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                "1. Apasă „Activează auto-click” → Installed apps (sau Downloaded apps) → EcoBaterie auto-click → On.\n" +
+                    "2. Dacă apare „Restricted setting”: apasă „Pagina EcoBaterie”, apoi ⋮ (sus dreapta) → " +
+                    "„Allow restricted settings”, și reia pasul 1.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
+                    Shortcuts.openScreen(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }) { Text("Activează auto-click") }
+                TextButton(onClick = { Shortcuts.openAppDetails(context, context.packageName) }) {
+                    Text("Pagina EcoBaterie")
+                }
+            }
+            TextButton(onClick = { showShizuku = !showShizuku }) {
+                Text(if (showShizuku) "Ascunde varianta Shizuku" else "Sau: varianta invizibilă, cu Shizuku")
+            }
+            if (showShizuku) ShizukuSetup(shizuku, onMessage)
+        }
+    }
+}
+
 @Composable
 fun AppControlCard() {
     val context = LocalContext.current
@@ -177,23 +223,28 @@ fun AppControlCard() {
     var showPicker by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var clickOn by remember { mutableStateOf(ClickService.isEnabled(context)) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { clickOn = ClickService.isEnabled(context) }
 
     fun needsConnection(): Boolean {
-        if (shizuku.connected) return false
-        message = "Conectează mai întâi Shizuku (pașii de mai sus)."
+        if (shizuku.connected || ClickService.instance != null) return false
+        message = if (clickOn) "Auto-click-ul pornește… încearcă din nou peste câteva secunde."
+        else "Alege mai întâi o metodă: auto-click sau Shizuku (mai sus)."
         return true
     }
+
+    fun slowNote(): String =
+        if (AppControl.method() == ControlMethod.AUTO_CLICK) " Durează câteva secunde fiecare; nu atinge ecranul până termină." else ""
 
     ElevatedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Control automat", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(
-                "Pune aplicațiile alese pe „Restricted” și le oprește forțat după ce ieși din ele. " +
-                    "Android permite asta doar prin Shizuku, o aplicație gratuită din Magazin Play.",
+                "Pune aplicațiile alese pe „Restricted” și le oprește forțat după ce ieși din ele.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            ShizukuSetup(shizuku) { message = it }
+            ControlMethodSetup(shizuku, clickOn) { message = it }
 
             HorizontalDivider()
 
@@ -226,8 +277,10 @@ fun AppControlCard() {
                             val apps = AppControl.targets(context)
                             val n = withContext(Dispatchers.IO) { AppControl.applyRestrictions(apps, on) }
                             busy = false
-                            message = if (on) "Am pus pe Restricted $n din ${apps.size} aplicații."
-                            else "Am pus înapoi pe Optimized $n din ${apps.size} aplicații."
+                            message = (
+                                if (on) "Pun pe Restricted $n din ${apps.size} aplicații."
+                                else "Pun înapoi pe Optimized $n din ${apps.size} aplicații."
+                                ) + slowNote()
                         }
                     },
                 )
@@ -284,7 +337,7 @@ fun AppControlCard() {
                     scope.launch {
                         val n = withContext(Dispatchers.IO) { AppControl.stopAllNow(context) }
                         busy = false
-                        message = "Am oprit forțat $n aplicații."
+                        message = "Opresc forțat $n aplicații." + slowNote()
                     }
                 },
                 enabled = !busy && controlled.isNotEmpty(),

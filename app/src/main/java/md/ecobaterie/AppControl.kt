@@ -89,6 +89,8 @@ object Shell {
     }
 }
 
+enum class ControlMethod { SHIZUKU, AUTO_CLICK, NONE }
+
 /** Restricționat automat și oprire forțată pentru aplicațiile alese. */
 object AppControl {
     const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
@@ -101,13 +103,39 @@ object AppControl {
         false
     }
 
-    fun forceStop(packageName: String): Boolean =
-        validPackage.matches(packageName) && Shell.run("am force-stop $packageName")
+    /** Shizuku (invizibil) are prioritate; altfel auto-click prin Accesibilitate. */
+    fun method(): ControlMethod = when {
+        Shell.hasPermission() -> ControlMethod.SHIZUKU
+        ClickService.instance != null -> ControlMethod.AUTO_CLICK
+        else -> ControlMethod.NONE
+    }
 
-    /** true = „Restricționat” în pagina Baterie a aplicației; false = „Optimizat”. */
-    fun setRestricted(packageName: String, restricted: Boolean): Boolean =
-        validPackage.matches(packageName) &&
-            Shell.run("cmd appops set $packageName RUN_ANY_IN_BACKGROUND ${if (restricted) "ignore" else "allow"}")
+    /**
+     * Oprește forțat o aplicație. Cu auto-click, sarcina intră la coadă și se face
+     * cât ecranul e deblocat. [allowClicks] = false: doar metoda invizibilă (Shizuku).
+     */
+    fun forceStop(packageName: String, allowClicks: Boolean = true): Boolean {
+        if (!validPackage.matches(packageName)) return false
+        return when (method()) {
+            ControlMethod.SHIZUKU -> Shell.run("am force-stop $packageName")
+            ControlMethod.AUTO_CLICK ->
+                allowClicks && ClickService.instance?.enqueue(ClickTask.ForceStop(packageName)) == true
+            ControlMethod.NONE -> false
+        }
+    }
+
+    /** true = „Restricted” în pagina Battery a aplicației; false = „Optimized”. */
+    fun setRestricted(packageName: String, restricted: Boolean): Boolean {
+        if (!validPackage.matches(packageName)) return false
+        return when (method()) {
+            ControlMethod.SHIZUKU -> Shell.run(
+                "cmd appops set $packageName RUN_ANY_IN_BACKGROUND ${if (restricted) "ignore" else "allow"}"
+            )
+            ControlMethod.AUTO_CLICK ->
+                ClickService.instance?.enqueue(ClickTask.Battery(packageName, restricted)) == true
+            ControlMethod.NONE -> false
+        }
+    }
 
     /** Permisiunea avansată pentru moduri, acordată prin Shizuku în loc de calculator. */
     fun grantSecureSettings(context: Context): Boolean =
@@ -130,8 +158,8 @@ object AppControl {
     fun applyRestrictions(packages: Collection<String>, restricted: Boolean): Int =
         packages.count { setRestricted(it, restricted) }
 
-    fun stopAllNow(context: Context): Int =
-        if (!Shell.hasPermission()) 0 else targets(context).count { forceStop(it) }
+    fun stopAllNow(context: Context, allowClicks: Boolean = true): Int =
+        if (method() == ControlMethod.NONE) 0 else targets(context).count { forceStop(it, allowClicks) }
 
     /** Pornește sau oprește serviciul de oprire automată, după setare. */
     fun updateGuard(context: Context) {
@@ -288,6 +316,8 @@ class AppGuardService : Service() {
             leftAt.clear()
             return
         }
+        // Auto-click-ul nu poate apăsa cu ecranul stins; nu adunăm opriri care ar apărea la deblocare.
+        if (screenOff && AppControl.method() == ControlMethod.AUTO_CLICK) return
         val targets = targets()
         val now = System.currentTimeMillis()
         val delayMs = prefs.stopDelaySec * 1000L
