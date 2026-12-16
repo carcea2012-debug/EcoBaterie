@@ -101,6 +101,23 @@ object Shortcuts {
         }
     }
 
+    /** Lista „Deep sleeping apps” de la Samsung (comanda oficială Samsung), altfel pagina Baterie. */
+    fun openDeepSleeping(context: Context) {
+        val samsung = Intent("com.samsung.android.sm.ACTION_OPEN_CHECKABLE_LISTACTIVITY")
+            .setPackage("com.samsung.android.lool")
+            .putExtra("activity_type", 1)
+        try {
+            context.startActivity(samsung)
+        } catch (e: Exception) {
+            Toast.makeText(
+                context,
+                "Nu găsesc lista direct. Caută: Battery → Background usage limits → Deep sleeping apps.",
+                Toast.LENGTH_LONG,
+            ).show()
+            openScreen(context, Intent(Intent.ACTION_POWER_USAGE_SUMMARY))
+        }
+    }
+
     fun openAppDetails(context: Context, packageName: String) {
         openScreen(context, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
     }

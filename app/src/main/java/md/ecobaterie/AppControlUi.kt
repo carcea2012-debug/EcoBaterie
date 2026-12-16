@@ -110,6 +110,7 @@ fun AppControlCard() {
     var message by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var clickOn by remember { mutableStateOf(ClickService.isEnabled(context)) }
+    var floatOn by remember { mutableStateOf(prefs.floatButton) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { clickOn = ClickService.isEnabled(context) }
 
     fun needsConnection(): Boolean {
@@ -131,6 +132,30 @@ fun AppControlCard() {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             AutoClickSetup(clickOn)
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Buton Force stop pe ecran", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Un buton rotund roșu, pe care îl muți cu degetul. Apasă-l într-o aplicație ca s-o oprești.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = floatOn,
+                    onCheckedChange = { on ->
+                        if (on && needsConnection()) return@Switch
+                        floatOn = on
+                        prefs.floatButton = on
+                        ClickService.instance?.setFloatingButton(on)
+                    },
+                )
+            }
+
+            OutlinedButton(onClick = { Shortcuts.openDeepSleeping(context) }) {
+                Text("Deschide Deep sleeping (Samsung)")
+            }
 
             HorizontalDivider()
 

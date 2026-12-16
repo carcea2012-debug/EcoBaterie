@@ -17,6 +17,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -31,6 +32,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -41,6 +43,10 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+import android.view.MotionEvent
+import android.view.ViewConfiguration
+import android.widget.Toast
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -147,6 +153,7 @@ class ClickService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         worker = thread(name = "eco-auto-click", isDaemon = true) { loop() }
+        if (Prefs(this).floatButton) setFloatingButton(true)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -172,6 +179,129 @@ class ClickService : AccessibilityService() {
         queue.clear()
         queued.clear()
         hideOverlays(null)
+        setFloatingButton(false)
+    }
+
+    // ---------- Butonul rotund „Force stop” de pe ecran ----------
+
+    private var floatView: View? = null
+
+    /** Arată sau ascunde butonul (apelat și din ecranul Control automat). */
+    fun setFloatingButton(show: Boolean) {
+        main.post { if (show) showFloatingButton() else hideFloatingButton() }
+    }
+
+    private fun showFloatingButton() {
+        if (floatView != null) return
+        val wm = windowManager() ?: return
+        val size = dp(54f)
+        val button = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#E53935"))
+                setStroke(dp(2f), Color.WHITE)
+            }
+            elevation = dp(6f).toFloat()
+            alpha = 0.9f
+            // pătrat alb „stop” în mijloc
+            addView(
+                View(this@ClickService).apply {
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dp(3f).toFloat()
+                        setColor(Color.WHITE)
+                    }
+                },
+                FrameLayout.LayoutParams(dp(18f), dp(18f), Gravity.CENTER),
+            )
+            contentDescription = "Force stop aplicația din față"
+        }
+        val screen = screenBounds()
+        val prefs = Prefs(this)
+        val params = WindowManager.LayoutParams(
+            size,
+            size,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = if (prefs.floatX >= 0) prefs.floatX else screen.width() - size - dp(12f)
+            y = if (prefs.floatY >= 0) prefs.floatY else (screen.height() * 0.72f).toInt()
+        }
+
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        var downX = 0f
+        var downY = 0f
+        var startX = 0
+        var startY = 0
+        var moved = false
+        button.setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downY = event.rawY
+                    startX = params.x
+                    startY = params.y
+                    moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downX
+                    val dy = event.rawY - downY
+                    if (abs(dx) > slop || abs(dy) > slop) moved = true
+                    if (moved) {
+                        params.x = (startX + dx).toInt().coerceIn(0, max(0, screen.width() - size))
+                        params.y = (startY + dy).toInt().coerceIn(0, max(0, screen.height() - size))
+                        try {
+                            wm.updateViewLayout(view, params)
+                        } catch (e: Exception) {
+                            // butonul a fost scos
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (moved) {
+                        prefs.floatX = params.x
+                        prefs.floatY = params.y
+                    } else {
+                        view.performClick()
+                        onFloatingButtonTap()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+        try {
+            wm.addView(button, params)
+            floatView = button
+        } catch (e: Exception) {
+            floatView = null
+        }
+    }
+
+    private fun hideFloatingButton() {
+        floatView?.let {
+            try {
+                windowManager()?.removeView(it)
+            } catch (e: Exception) {
+                // deja scos
+            }
+        }
+        floatView = null
+    }
+
+    /** Oprește aplicația din față: te duce pe ecranul de start și o oprește pe ascuns. */
+    private fun onFloatingButtonTap() {
+        val pkg = rootInActiveWindow?.packageName?.toString()
+        if (pkg == null || pkg in AppControl.protectedPackages(this)) {
+            Toast.makeText(this, "Deschide aplicația pe care vrei s-o oprești, apoi apasă butonul.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        performGlobalAction(GLOBAL_ACTION_HOME)
+        enqueue(ClickTask.ForceStop(pkg))
     }
 
     /** Pune o sarcină la coadă (fără dubluri). */
