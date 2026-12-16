@@ -196,16 +196,29 @@ class ClickService : AccessibilityService() {
                     is ClickTask.ForceStop -> "Opresc $name…"
                     is ClickTask.Battery -> if (task.restricted) "Pun $name pe Restricted…" else "Pun $name pe Optimized…"
                 }
-                if (!coverShown) {
-                    // O singură captură pe tot lotul; acoperirea apare înainte de Setări.
+                val perApp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && popupState() == POPUP_WORKS
+                if (perApp) {
+                    // Pop-up: imagine proaspătă doar peste zona pop-up-ului, pentru fiecare aplicație,
+                    // scoasă imediat după; între aplicații vezi ecranul real.
+                    if (coverShown) {
+                        hideCover(batchShot)
+                        batchShot = null
+                        coverShown = false
+                        Thread.sleep(150)
+                    }
+                    showRing()
                     val shot = captureScreen()
                     batchShot = shot
-                    coverRect = if (shot != null && popupState() == POPUP_WORKS) {
-                        coverAround(savedPopupBounds() ?: popupRequestRect())
-                    } else {
-                        null
-                    }
+                    coverRect = if (shot != null) coverAround(savedPopupBounds() ?: popupRequestRect()) else null
                     showCover(coverRect, shot, text)
+                    coverShown = true
+                    Thread.sleep(200)
+                } else if (!coverShown) {
+                    // Tot ecranul: o singură acoperire pe tot lotul (oricum nu poți atinge nimic).
+                    val shot = captureScreen()
+                    batchShot = shot
+                    coverRect = null
+                    showCover(null, shot, text)
                     showRing()
                     coverShown = true
                     Thread.sleep(250)
@@ -217,6 +230,11 @@ class ClickService : AccessibilityService() {
                     is ClickTask.Battery -> if (doBattery(task.packageName, task.restricted)) {
                         doneBattery += "$name → " + if (task.restricted) "Restricted" else "Optimized"
                     }
+                }
+                if (perApp && coverShown) {
+                    hideCover(batchShot)
+                    batchShot = null
+                    coverShown = false
                 }
                 Thread.sleep(400)
             } catch (e: InterruptedException) {
@@ -438,6 +456,16 @@ class ClickService : AccessibilityService() {
                 }
                 windowManager()?.addView(view, overlayParams(rect, touchable = true))
                 cover = view
+                // Cercul din jurul camerei rămâne mereu deasupra acoperirii.
+                ring?.let { r ->
+                    try {
+                        val lp = r.layoutParams
+                        windowManager()?.removeView(r)
+                        windowManager()?.addView(r, lp)
+                    } catch (e: Exception) {
+                        // cercul a fost deja scos
+                    }
+                }
             } catch (e: Exception) {
                 cover = null
                 coverImageView = null
@@ -492,31 +520,40 @@ class ClickService : AccessibilityService() {
         }
     }
 
-    private fun hideOverlays(shot: Bitmap?) {
+    private fun hideCover(shot: Bitmap?) {
         main.post {
-            ringPulse?.cancel()
-            ringPulse = null
-            val wm = windowManager()
-            ring?.let {
-                try {
-                    wm?.removeView(it)
-                } catch (e: Exception) {
-                    // deja scos
-                }
-            }
             cover?.let {
                 try {
-                    wm?.removeView(it)
+                    windowManager()?.removeView(it)
                 } catch (e: Exception) {
                     // deja scoasă
                 }
             }
-            ring = null
             cover = null
             coverImageView = null
             coverText = null
             shot?.recycle()
         }
+    }
+
+    private fun hideRing() {
+        main.post {
+            ringPulse?.cancel()
+            ringPulse = null
+            ring?.let {
+                try {
+                    windowManager()?.removeView(it)
+                } catch (e: Exception) {
+                    // deja scos
+                }
+            }
+            ring = null
+        }
+    }
+
+    private fun hideOverlays(shot: Bitmap?) {
+        hideCover(shot)
+        hideRing()
     }
 
     /** Rezultatul ajunge discret în bara de notificări. */
@@ -593,8 +630,12 @@ class ClickService : AccessibilityService() {
         val option = waitFor(4_000) { findExact(if (restricted) RESTRICTED else OPTIMIZED) }
         var ok = false
         if (option != null) {
-            ok = clickableOf(option)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
-            Thread.sleep(600)
+            if (isChecked(option)) {
+                ok = true // era deja setată
+            } else {
+                ok = clickableOf(option)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                Thread.sleep(500)
+            }
         }
         closeSettings(2)
         return ok
@@ -690,6 +731,21 @@ class ClickService : AccessibilityService() {
 
     private fun findById(id: String): AccessibilityNodeInfo? =
         settingsRoots().firstNotNullOfOrNull { it.findAccessibilityNodeInfosByViewId(id).firstOrNull() }
+
+    /** Butonul radio de lângă opțiune e deja bifat? */
+    private fun isChecked(option: AccessibilityNodeInfo): Boolean {
+        if (option.isChecked) return true
+        val row = clickableOf(option) ?: option.parent ?: return false
+        if (row.isChecked) return true
+        for (i in 0 until row.childCount) {
+            val child = row.getChild(i) ?: continue
+            if (child.isChecked) return true
+            for (j in 0 until child.childCount) {
+                if (child.getChild(j)?.isChecked == true) return true
+            }
+        }
+        return false
+    }
 
     private fun clickableOf(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         var current: AccessibilityNodeInfo? = node
