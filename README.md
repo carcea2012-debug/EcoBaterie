@@ -21,6 +21,11 @@ O aplicație Android simplă pentru economisirea bateriei. Interfața e în rom�
 - Le oprește forțat după ce ieși din ele (imediat, după 1 min sau după 5 min) și la stingerea ecranului.
 - Tot prin Shizuku poate acorda și permisiunea avansată pentru moduri, fără calculator.
 
+**Control automat** (prin Shizuku, fără root și fără calculator)
+- Pune aplicațiile alese pe „Restricted”, ca să nu mai consume baterie în fundal.
+- Le oprește forțat după ce ieși din ele (imediat, după 1 min sau după 5 min) și imediat ce se stinge ecranul.
+- Tot prin Shizuku acordă permisiunea avansată pentru moduri, fără calculator.
+
 **Aplicații**
 - Arată ce aplicații au stat cel mai mult pe ecran în ultimele 24 de ore.
 - Atingi o aplicație și ajungi direct la pagina ei din Setări, unde o poți opri forțat sau îi poți restricționa bateria.
