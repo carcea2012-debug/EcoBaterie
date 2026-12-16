@@ -1,6 +1,17 @@
 package md.ecobaterie
 
 import android.accessibilityservice.AccessibilityService
+import android.annotation.SuppressLint
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.graphics.Bitmap
+import android.view.Display
+import android.widget.FrameLayout
+import android.widget.ImageView
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.app.KeyguardManager
@@ -70,6 +81,9 @@ class ClickService : AccessibilityService() {
             "Restricted", "Restricționat", "Restricționată", "Restricționare", "Ограничено", "С ограничениями",
         )
         private val OPTIMIZED = listOf("Optimized", "Optimizat", "Optimizată", "Оптимизировано")
+
+        private const val NOTIFY_CHANNEL = "auto_click_done"
+        private const val NOTIFY_ID = 3001
     }
 
     private val queue = LinkedBlockingQueue<ClickTask>()
@@ -78,7 +92,13 @@ class ClickService : AccessibilityService() {
     private val main = Handler(Looper.getMainLooper())
     private var cover: View? = null
     private var coverText: TextView? = null
+    private var coverImage: Bitmap? = null
     private var pulse: ObjectAnimator? = null
+
+    // Folosite doar din firul de lucru:
+    private var coverShown = false
+    private val doneStopped = mutableListOf<String>()
+    private val doneBattery = mutableListOf<String>()
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -116,34 +136,105 @@ class ClickService : AccessibilityService() {
     private fun dp(value: Float): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics).toInt()
 
-    /** Ecran negru cu un punct verde care pulsează; Setările rămân dedesubt, nevăzute. */
-    private fun showCover(text: String) {
+    /**
+     * Capturează ecranul curent (Android 11+), ca acoperirea să arate exact ce vedeai.
+     * Întoarce null dacă nu se poate (Android mai vechi sau aplicație protejată).
+     */
+    private fun captureScreen(): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val latch = CountDownLatch(1)
+        var result: Bitmap? = null
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : AccessibilityService.TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                        try {
+                            val buffer = screenshot.hardwareBuffer
+                            result = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
+                                ?.copy(Bitmap.Config.ARGB_8888, false)
+                            buffer.close()
+                        } catch (e: Exception) {
+                            result = null
+                        }
+                        latch.countDown()
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        latch.countDown()
+                    }
+                },
+            )
+        } catch (e: Exception) {
+            return null
+        }
+        latch.await(1_000, TimeUnit.MILLISECONDS)
+        return result
+    }
+
+    private fun pulsingDot(): View = View(this).apply {
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor("#8CD99B"))
+        }
+        pulse = ObjectAnimator.ofFloat(this, View.ALPHA, 1f, 0.2f).apply {
+            duration = 600
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+            start()
+        }
+    }
+
+    /**
+     * Acoperă Setările cât lucrează auto-click-ul. Cu [shot]: imaginea înghețată a ecranului tău
+     * și un punct verde mic în colț (pare că nu se întâmplă nimic). Fără: ecran negru cu text.
+     */
+    private fun showCover(text: String, shot: Bitmap?) {
         main.post {
             if (cover == null) {
                 try {
-                    val dot = View(this).apply {
-                        background = GradientDrawable().apply {
-                            shape = GradientDrawable.OVAL
-                            setColor(Color.parseColor("#8CD99B"))
+                    val layout: View = if (shot != null) {
+                        FrameLayout(this).apply {
+                            setBackgroundColor(Color.BLACK)
+                            addView(
+                                ImageView(this@ClickService).apply {
+                                    setImageBitmap(shot)
+                                    scaleType = ImageView.ScaleType.FIT_XY
+                                },
+                                FrameLayout.LayoutParams(
+                                    FrameLayout.LayoutParams.MATCH_PARENT,
+                                    FrameLayout.LayoutParams.MATCH_PARENT,
+                                ),
+                            )
+                            addView(
+                                pulsingDot(),
+                                FrameLayout.LayoutParams(dp(10f), dp(10f), Gravity.TOP or Gravity.END).apply {
+                                    topMargin = dp(40f)
+                                    marginEnd = dp(14f)
+                                },
+                            )
+                        }.also { coverImage = shot }
+                    } else {
+                        val label = TextView(this).apply {
+                            setTextColor(Color.parseColor("#E6E6E6"))
+                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                            gravity = Gravity.CENTER
                         }
-                    }
-                    val label = TextView(this).apply {
-                        setTextColor(Color.parseColor("#E6E6E6"))
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-                        gravity = Gravity.CENTER
-                    }
-                    val layout = LinearLayout(this).apply {
-                        orientation = LinearLayout.VERTICAL
-                        gravity = Gravity.CENTER
-                        setBackgroundColor(Color.BLACK)
-                        addView(dot, LinearLayout.LayoutParams(dp(18f), dp(18f)))
-                        addView(
-                            label,
-                            LinearLayout.LayoutParams(
-                                LinearLayout.LayoutParams.WRAP_CONTENT,
-                                LinearLayout.LayoutParams.WRAP_CONTENT,
-                            ).apply { topMargin = dp(16f) },
-                        )
+                        coverText = label
+                        LinearLayout(this).apply {
+                            orientation = LinearLayout.VERTICAL
+                            gravity = Gravity.CENTER
+                            setBackgroundColor(Color.BLACK)
+                            addView(pulsingDot(), LinearLayout.LayoutParams(dp(18f), dp(18f)))
+                            addView(
+                                label,
+                                LinearLayout.LayoutParams(
+                                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                                ).apply { topMargin = dp(16f) },
+                            )
+                        }
                     }
                     val params = WindowManager.LayoutParams(
                         WindowManager.LayoutParams.MATCH_PARENT,
@@ -159,17 +250,13 @@ class ClickService : AccessibilityService() {
                             WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                     }
                     getSystemService(WindowManager::class.java)?.addView(layout, params)
-                    pulse = ObjectAnimator.ofFloat(dot, View.ALPHA, 1f, 0.2f).apply {
-                        duration = 600
-                        repeatMode = ValueAnimator.REVERSE
-                        repeatCount = ValueAnimator.INFINITE
-                        start()
-                    }
                     cover = layout
-                    coverText = label
                 } catch (e: Exception) {
+                    pulse?.cancel()
+                    pulse = null
                     cover = null
                     coverText = null
+                    coverImage = null
                 }
             }
             coverText?.text = text
@@ -189,6 +276,39 @@ class ClickService : AccessibilityService() {
             }
             cover = null
             coverText = null
+            coverImage?.recycle()
+            coverImage = null
+        }
+    }
+
+    /** Rezultatul ajunge discret în bara de notificări. */
+    @SuppressLint("MissingPermission")
+    private fun notifyDone() {
+        if (doneStopped.isEmpty() && doneBattery.isEmpty()) return
+        val parts = mutableListOf<String>()
+        if (doneStopped.isNotEmpty()) parts += "Oprite: " + doneStopped.joinToString(", ")
+        if (doneBattery.isNotEmpty()) parts += doneBattery.joinToString(", ")
+        doneStopped.clear()
+        doneBattery.clear()
+
+        val manager = NotificationManagerCompat.from(this)
+        if (!manager.areNotificationsEnabled()) return
+        getSystemService(NotificationManager::class.java)?.createNotificationChannel(
+            NotificationChannel(NOTIFY_CHANNEL, "Auto-click: rezultat", NotificationManager.IMPORTANCE_LOW)
+        )
+        val text = parts.joinToString(" · ")
+        val notification = NotificationCompat.Builder(this, NOTIFY_CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat_battery)
+            .setContentTitle("EcoBaterie a lucrat")
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setTimeoutAfter(60_000)
+            .setAutoCancel(true)
+            .build()
+        try {
+            manager.notify(NOTIFY_ID, notification)
+        } catch (e: SecurityException) {
+            // fără permisiune de notificări
         }
     }
 
@@ -208,16 +328,23 @@ class ClickService : AccessibilityService() {
             try {
                 waitUntilUsable()
                 val name = appLabel(task.packageName) ?: task.packageName
-                showCover(
-                    when (task) {
-                        is ClickTask.ForceStop -> "Opresc $name…"
-                        is ClickTask.Battery -> if (task.restricted) "Pun $name pe Restricted…" else "Pun $name pe Optimized…"
-                    }
-                )
-                Thread.sleep(200) // fereastra apare înainte să se deschidă Setările
+                val text = when (task) {
+                    is ClickTask.ForceStop -> "Opresc $name…"
+                    is ClickTask.Battery -> if (task.restricted) "Pun $name pe Restricted…" else "Pun $name pe Optimized…"
+                }
+                if (!coverShown) {
+                    // O singură captură pe tot lotul; acoperirea apare înainte de Setări.
+                    showCover(text, captureScreen())
+                    coverShown = true
+                    Thread.sleep(250)
+                } else {
+                    showCover(text, null)
+                }
                 when (task) {
-                    is ClickTask.ForceStop -> doForceStop(task.packageName)
-                    is ClickTask.Battery -> doBattery(task.packageName, task.restricted)
+                    is ClickTask.ForceStop -> if (doForceStop(task.packageName)) doneStopped += name
+                    is ClickTask.Battery -> if (doBattery(task.packageName, task.restricted)) {
+                        doneBattery += "$name → " + if (task.restricted) "Restricted" else "Optimized"
+                    }
                 }
                 Thread.sleep(400)
             } catch (e: InterruptedException) {
@@ -226,7 +353,11 @@ class ClickService : AccessibilityService() {
                 // O sarcină eșuată nu le blochează pe celelalte.
             } finally {
                 queued.remove(task.key)
-                if (queue.isEmpty()) hideCover()
+                if (queue.isEmpty()) {
+                    hideCover()
+                    coverShown = false
+                    notifyDone()
+                }
             }
         }
     }
@@ -245,29 +376,32 @@ class ClickService : AccessibilityService() {
 
     // ---------- Sarcini ----------
 
-    private fun doForceStop(packageName: String) {
-        if (!openAppInfo(packageName)) return
+    /** Întoarce true dacă aplicația a fost oprită (sau era deja oprită). */
+    private fun doForceStop(packageName: String): Boolean {
+        if (!openAppInfo(packageName)) return false
         val button = waitFor(4_000) { findExact(FORCE_STOP) }
         if (button == null) {
             back()
-            return
+            return false
         }
         val target = clickableOf(button)
         if (target == null || !target.isEnabled) {
             back() // aplicația e deja oprită
-            return
+            return false
         }
         target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         val confirm = waitFor(3_000) {
             findById("android:id/button1") ?: findExact(CONFIRM, exclude = button)
         }
-        confirm?.let { clickableOf(it)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+        val ok = confirm?.let { clickableOf(it)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) } == true
         Thread.sleep(500)
         back()
+        return ok
     }
 
-    private fun doBattery(packageName: String, restricted: Boolean) {
-        if (!openAppInfo(packageName)) return
+    /** Întoarce true dacă opțiunea din pagina Battery a fost apăsată. */
+    private fun doBattery(packageName: String, restricted: Boolean): Boolean {
+        if (!openAppInfo(packageName)) return false
         var battery: AccessibilityNodeInfo? = null
         for (attempt in 0 until 5) {
             battery = waitFor(1_200) { findExact(BATTERY) }
@@ -277,17 +411,19 @@ class ClickService : AccessibilityService() {
         }
         if (battery == null) {
             back()
-            return
+            return false
         }
         clickableOf(battery)?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         val option = waitFor(4_000) { findExact(if (restricted) RESTRICTED else OPTIMIZED) }
+        var ok = false
         if (option != null) {
-            clickableOf(option)?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            ok = clickableOf(option)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
             Thread.sleep(600)
         }
         back()
         Thread.sleep(400)
         back()
+        return ok
     }
 
     // ---------- Ajutoare ----------
