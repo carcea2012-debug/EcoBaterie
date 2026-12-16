@@ -133,6 +133,25 @@ object CpuMonitor {
     }
 }
 
+/**
+ * Măsurătorile din ultimele 15 minute, păstrate cât trăiește aplicația (nu doar cât e deschis ecranul).
+ * Le adaugă și ecranul Procesor, și serviciul de auto-click din fundal.
+ */
+object CpuLive {
+    private const val KEEP_MS = 15 * 60_000L
+    private val samples = ArrayList<CpuSample>()
+
+    fun add(sample: CpuSample) {
+        synchronized(samples) {
+            samples.add(sample)
+            val cutoff = sample.time - KEEP_MS
+            samples.removeAll { it.time < cutoff }
+        }
+    }
+
+    fun snapshot(): List<CpuSample> = synchronized(samples) { samples.sortedBy { it.time } }
+}
+
 /** Istoricul procesorului, păstrat 3 zile într-un fișier CSV mic. */
 object CpuHistory {
     private const val FILE_NAME = "cpu.csv"
@@ -149,7 +168,7 @@ object CpuHistory {
             val file = File(dir, FILE_NAME)
             val kept = read(file).filter { it.time >= sample.time - KEEP_MS }
             val last = kept.lastOrNull()
-            if (last != null && sample.time - last.time < 50_000L) return // cel mult o dată pe minut
+            if (last != null && sample.time - last.time < 25_000L) return // cel mult o dată la ~30 s
             val all = kept + sample
             val text = all.joinToString("\n") { s ->
                 listOf(

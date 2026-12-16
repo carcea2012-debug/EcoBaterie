@@ -20,6 +20,7 @@ import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
@@ -147,6 +148,49 @@ class ClickService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         worker = thread(name = "eco-auto-click", isDaemon = true) { loop() }
+        startCpuRecording()
+    }
+
+    // ---------- Înregistrarea procesorului în fundal (doar cu ecranul aprins) ----------
+
+    private var cpuThread: HandlerThread? = null
+    private var cpuHandler: Handler? = null
+    private var lastCpuSave = 0L
+
+    private val cpuTick = object : Runnable {
+        override fun run() {
+            val handler = cpuHandler ?: return
+            val screenOn = getSystemService(PowerManager::class.java)?.isInteractive != false
+            if (screenOn) {
+                try {
+                    val sample = CpuMonitor.sample(this@ClickService)
+                    CpuLive.add(sample)
+                    if (sample.time - lastCpuSave >= 30_000L) {
+                        lastCpuSave = sample.time
+                        CpuHistory.append(this@ClickService, sample)
+                    }
+                } catch (e: Exception) {
+                    // o măsurătoare ratată nu contează
+                }
+                handler.postDelayed(this, 5_000L)
+            } else {
+                handler.postDelayed(this, 60_000L)
+            }
+        }
+    }
+
+    private fun startCpuRecording() {
+        if (cpuThread != null) return
+        val t = HandlerThread("eco-cpu").apply { start() }
+        cpuThread = t
+        cpuHandler = Handler(t.looper).also { it.post(cpuTick) }
+    }
+
+    private fun stopCpuRecording() {
+        cpuHandler?.removeCallbacksAndMessages(null)
+        cpuHandler = null
+        cpuThread?.quitSafely()
+        cpuThread = null
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -172,6 +216,7 @@ class ClickService : AccessibilityService() {
         queue.clear()
         queued.clear()
         hideOverlays(null)
+        stopCpuRecording()
     }
 
     /** Pune o sarcină la coadă (fără dubluri). */

@@ -49,23 +49,27 @@ private val TEMP_COLOR = Color(0xFFE53935)
 @Composable
 fun CpuCard() {
     val context = LocalContext.current
-    var live by remember { mutableStateOf(listOf<CpuSample>()) }
+    var live by remember { mutableStateOf(CpuLive.snapshot()) }
     var history by remember { mutableStateOf(listOf<CpuSample>()) }
     var range by rememberSaveable { mutableIntStateOf(0) } // 0 = ultimele 5 minute, 1 = 24 de ore
 
-    // Măsurăm la 2 secunde cât e deschis ecranul; o dată pe minut salvăm în istoric.
+    // Cât e deschis ecranul măsurăm la 2 secunde. Măsurătorile rămân și după ce ieși:
+    // tamponul comun trăiește cu aplicația, iar istoricul e salvat în fișier.
     LaunchedEffect(Unit) {
         history = withContext(Dispatchers.IO) { CpuHistory.load(context) }
         var lastSaved = 0L
+        var lastLoaded = System.currentTimeMillis()
         while (true) {
             val sample = withContext(Dispatchers.IO) { CpuMonitor.sample(context) }
-            live = (live + sample).takeLast(LIVE_POINTS)
-            if (sample.time - lastSaved >= 60_000L) {
+            CpuLive.add(sample)
+            live = CpuLive.snapshot()
+            if (sample.time - lastSaved >= 30_000L) {
                 lastSaved = sample.time
-                history = withContext(Dispatchers.IO) {
-                    CpuHistory.append(context, sample)
-                    CpuHistory.load(context)
-                }
+                withContext(Dispatchers.IO) { CpuHistory.append(context, sample) }
+            }
+            if (sample.time - lastLoaded >= 60_000L) {
+                lastLoaded = sample.time
+                history = withContext(Dispatchers.IO) { CpuHistory.load(context) }
             }
             delay(2_000)
         }
@@ -115,7 +119,12 @@ fun CpuCard() {
             }
             Spacer(Modifier.height(8.dp))
             CpuChart(
-                samples = if (range == 0) live else history + live.takeLast(1),
+                samples = if (range == 0) {
+                    val from = System.currentTimeMillis() - LIVE_SPAN_MS - 60_000L
+                    (history.filter { it.time >= from } + live).sortedBy { it.time }.distinctBy { it.time }
+                } else {
+                    history + live.takeLast(1)
+                },
                 spanMs = if (range == 0) LIVE_SPAN_MS else HistoryStore.DAY_MS,
                 loadColor = loadColor,
                 modifier = Modifier
@@ -142,8 +151,8 @@ fun CpuCard() {
             if (range == 1 && history.size < 3) {
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Graficul pe 24 de ore se umple treptat: EcoBaterie notează procesorul " +
-                        "la fiecare minut cât e deschisă și cam la 15 minute în fundal.",
+                    "Graficul pe 24 de ore se umple treptat: cât ecranul e aprins, EcoBaterie notează " +
+                        "procesorul la fiecare 30 de secunde, iar cu ecranul stins cam la 15 minute.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -188,7 +197,7 @@ private fun CpuChart(samples: List<CpuSample>, spanMs: Long, loadColor: Color, m
         val start = end - spanMs
         val pad = 6.dp.toPx()
         val chartHeight = size.height - 2 * pad
-        val maxGap = if (spanMs <= LIVE_SPAN_MS) 10_000L else 45 * 60_000L
+        val maxGap = if (spanMs <= LIVE_SPAN_MS) 40_000L else 45 * 60_000L
         fun x(t: Long): Float = (t - start).toFloat() / spanMs * size.width
         fun y(v: Float): Float = pad + chartHeight * (1f - (v / 100f).coerceIn(0f, 1f))
 
