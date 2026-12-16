@@ -55,7 +55,6 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import rikka.shizuku.Shizuku
 
 private val STOP_DELAYS = listOf(
     5 to "Imediat",
@@ -63,148 +62,36 @@ private val STOP_DELAYS = listOf(
     300 to "După 5 min",
 )
 
-/** Starea conexiunii cu Shizuku, actualizată automat. */
+/** Pașii de pornire a auto-click-ului (o singură dată). */
 @Composable
-fun rememberShizukuState(): ShizukuState {
+private fun AutoClickSetup(clickOn: Boolean) {
     val context = LocalContext.current
-    var state by remember { mutableStateOf(ShizukuState.read(context)) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { state = ShizukuState.read(context) }
-    DisposableEffect(Unit) {
-        val received = Shizuku.OnBinderReceivedListener { state = ShizukuState.read(context) }
-        val dead = Shizuku.OnBinderDeadListener { state = ShizukuState.read(context) }
-        Shizuku.addBinderReceivedListenerSticky(received)
-        Shizuku.addBinderDeadListener(dead)
-        onDispose {
-            Shizuku.removeBinderReceivedListener(received)
-            Shizuku.removeBinderDeadListener(dead)
-        }
-    }
-    return state.copy(refresh = { state = ShizukuState.read(context) })
-}
-
-data class ShizukuState(
-    val installed: Boolean,
-    val running: Boolean,
-    val connected: Boolean,
-    val refresh: () -> Unit = {},
-) {
-    companion object {
-        fun read(context: Context) = ShizukuState(
-            installed = AppControl.isShizukuInstalled(context),
-            running = Shell.isRunning(),
-            connected = Shell.hasPermission(),
-        )
-    }
-}
-
-fun openShizukuInStore(context: Context) {
-    val market = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=${AppControl.SHIZUKU_PACKAGE}"))
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    try {
-        context.startActivity(market)
-    } catch (e: ActivityNotFoundException) {
-        Shortcuts.openScreen(
-            context,
-            Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=${AppControl.SHIZUKU_PACKAGE}")),
-        )
-    }
-}
-
-fun openShizuku(context: Context) {
-    val intent = context.packageManager.getLaunchIntentForPackage(AppControl.SHIZUKU_PACKAGE)
-    if (intent != null) Shortcuts.openScreen(context, intent) else openShizukuInStore(context)
-}
-
-/** Pașii de conectare la Shizuku, cu butonul potrivit pentru fiecare stare. */
-@Composable
-fun ShizukuSetup(state: ShizukuState, onMessage: (String) -> Unit) {
-    val context = LocalContext.current
-    var showHelp by remember { mutableStateOf(false) }
-    when {
-        !state.installed -> {
-            Text("Pasul 1: instalează Shizuku (gratuit).", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-            Button(onClick = { openShizukuInStore(context) }) { Text("Instalează Shizuku") }
-        }
-        !state.running -> {
-            Text("Pasul 2: pornește Shizuku.", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { openShizuku(context) }) { Text("Deschide Shizuku") }
-                TextButton(onClick = { showHelp = !showHelp }) { Text(if (showHelp) "Ascunde pașii" else "Cum îl pornesc?") }
-            }
-        }
-        !state.connected -> {
-            Text("Pasul 3: conectează EcoBaterie la Shizuku.", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-            Button(onClick = {
-                Shell.requestPermission { ok ->
-                    state.refresh()
-                    onMessage(if (ok) "Conectat la Shizuku." else "Nu ai permis accesul în Shizuku.")
-                }
-            }) { Text("Conectează") }
-        }
-        else -> Text(
-            "✓ Shizuku conectat",
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.primary,
-        )
-    }
-    if (state.installed && !state.running && showHelp) {
+    if (clickOn) {
         Text(
-            "1. Conectează-te la Wi-Fi.\n" +
-                "2. Settings → About phone → Software information → atinge de 7 ori „Build number”.\n" +
-                "3. Deschide Shizuku → la „Start via Wireless debugging” apasă „Pairing” și urmează pașii: " +
-                "Settings → Developer options → Wireless debugging → „Pair device with pairing code”, " +
-                "apoi scrie codul în notificarea Shizuku.\n" +
-                "4. În Shizuku apasă „Start”.\n" +
-                "5. Revino aici și apasă „Conectează”.\n\n" +
-                "După fiecare repornire a telefonului: deschide Shizuku și apasă din nou „Start”.",
-            style = MaterialTheme.typography.bodySmall,
+            "✓ Auto-click pornit. Când oprește o aplicație, vezi doar un cerc verde în jurul camerei.",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
         )
+        return
     }
-}
-
-/** Alegerea metodei: auto-click (fără alte aplicații) sau Shizuku (invizibil). */
-@Composable
-private fun ControlMethodSetup(shizuku: ShizukuState, clickOn: Boolean, onMessage: (String) -> Unit) {
-    val context = LocalContext.current
-    var showShizuku by remember { mutableStateOf(false) }
-    when {
-        shizuku.connected -> Text(
-            "✓ Metodă: Shizuku (invizibil)",
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.primary,
-        )
-        clickOn -> Text(
-            "✓ Metodă: auto-click. Când oprește o aplicație, vezi o clipă un ecran negru cu un punct verde.",
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.primary,
-        )
-        else -> {
-            Text(
-                "Pornește auto-click-ul (o singură dată):",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                "1. Apasă „Activează auto-click” → Installed apps (sau Downloaded apps) → EcoBaterie auto-click → On.\n" +
-                    "2. Dacă apare „Restricted setting”: apasă „Pagina EcoBaterie”, apoi ⋮ (sus dreapta) → " +
-                    "„Allow restricted settings”, și reia pasul 1.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = {
-                    Shortcuts.openScreen(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                }) { Text("Activează auto-click") }
-                TextButton(onClick = { Shortcuts.openAppDetails(context, context.packageName) }) {
-                    Text("Pagina EcoBaterie")
-                }
-            }
-            TextButton(onClick = { showShizuku = !showShizuku }) {
-                Text(if (showShizuku) "Ascunde varianta Shizuku" else "Sau: varianta invizibilă, cu Shizuku")
-            }
-            if (showShizuku) ShizukuSetup(shizuku, onMessage)
+    Text(
+        "Pornește auto-click-ul (o singură dată):",
+        style = MaterialTheme.typography.bodyMedium,
+        fontWeight = FontWeight.SemiBold,
+    )
+    Text(
+        "1. Apasă „Activează auto-click” → Installed apps (sau Downloaded apps) → EcoBaterie auto-click → On.\n" +
+            "2. Dacă apare „Restricted setting”: apasă „Pagina EcoBaterie”, apoi ⋮ (sus dreapta) → " +
+            "„Allow restricted settings”, și reia pasul 1.",
+        style = MaterialTheme.typography.bodySmall,
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = {
+            Shortcuts.openScreen(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }) { Text("Activează auto-click") }
+        TextButton(onClick = { Shortcuts.openAppDetails(context, context.packageName) }) {
+            Text("Pagina EcoBaterie")
         }
     }
 }
@@ -214,7 +101,6 @@ fun AppControlCard() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs = remember { Prefs(context) }
-    val shizuku = rememberShizukuState()
 
     var controlled by remember { mutableStateOf(prefs.controlledApps) }
     var autoRestrict by remember { mutableStateOf(prefs.autoRestrict) }
@@ -227,9 +113,9 @@ fun AppControlCard() {
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { clickOn = ClickService.isEnabled(context) }
 
     fun needsConnection(): Boolean {
-        if (shizuku.connected || ClickService.instance != null) return false
+        if (ClickService.instance != null) return false
         message = if (clickOn) "Auto-click-ul pornește… încearcă din nou peste câteva secunde."
-        else "Alege mai întâi o metodă: auto-click sau Shizuku (mai sus)."
+        else "Pornește mai întâi auto-click-ul (pașii de mai sus)."
         return true
     }
 
@@ -244,7 +130,7 @@ fun AppControlCard() {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            ControlMethodSetup(shizuku, clickOn) { message = it }
+            AutoClickSetup(clickOn)
 
             HorizontalDivider()
 
@@ -364,7 +250,7 @@ fun AppControlCard() {
                 controlled = chosen
                 prefs.controlledApps = chosen
                 showPicker = false
-                if (autoRestrict && shizuku.connected) {
+                if (autoRestrict && ClickService.instance != null) {
                     scope.launch {
                         withContext(Dispatchers.IO) {
                             AppControl.applyRestrictions(chosen - previous, true)

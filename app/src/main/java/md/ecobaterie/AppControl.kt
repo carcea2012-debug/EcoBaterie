@@ -19,131 +19,30 @@ import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
-import rikka.shizuku.Shizuku
 import java.util.concurrent.Executors
 
-/**
- * Comenzi de sistem prin Shizuku. Shizuku rulează cu drepturile „shell” (ca ADB),
- * pornit din Depanare wireless, fără root și fără calculator.
- */
-object Shell {
-    private const val REQUEST_CODE = 4242
+enum class ControlMethod { AUTO_CLICK, NONE }
 
-    fun isRunning(): Boolean = try {
-        Shizuku.pingBinder()
-    } catch (e: Throwable) {
-        false
-    }
-
-    fun hasPermission(): Boolean = try {
-        isRunning() && !Shizuku.isPreV11() &&
-            Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
-    } catch (e: Throwable) {
-        false
-    }
-
-    fun requestPermission(onResult: (Boolean) -> Unit) {
-        if (!isRunning()) {
-            onResult(false)
-            return
-        }
-        if (hasPermission()) {
-            onResult(true)
-            return
-        }
-        val listener = object : Shizuku.OnRequestPermissionResultListener {
-            override fun onRequestPermissionResult(requestCode: Int, grantResult: Int) {
-                if (requestCode != REQUEST_CODE) return
-                Shizuku.removeRequestPermissionResultListener(this)
-                onResult(grantResult == PackageManager.PERMISSION_GRANTED)
-            }
-        }
-        try {
-            Shizuku.addRequestPermissionResultListener(listener)
-            Shizuku.requestPermission(REQUEST_CODE)
-        } catch (e: Throwable) {
-            Shizuku.removeRequestPermissionResultListener(listener)
-            onResult(false)
-        }
-    }
-
-    /** Rulează o comandă ca utilizatorul „shell”. Întoarce true dacă a reușit. */
-    fun run(command: String): Boolean {
-        if (!hasPermission()) return false
-        return try {
-            // Shizuku API 13 a ascuns newProcess; îl apelăm direct, cum fac multe aplicații.
-            val method = Shizuku::class.java.getDeclaredMethod(
-                "newProcess",
-                Array<String>::class.java,
-                Array<String>::class.java,
-                String::class.java,
-            )
-            method.isAccessible = true
-            val process = method.invoke(null, arrayOf("sh", "-c", command), null, null) as Process
-            val code = process.waitFor()
-            process.destroy()
-            code == 0
-        } catch (e: Throwable) {
-            false
-        }
-    }
-}
-
-enum class ControlMethod { SHIZUKU, AUTO_CLICK, NONE }
-
-/** Restricționat automat și oprire forțată pentru aplicațiile alese. */
+/** Restricted automat și oprire forțată pentru aplicațiile alese, prin auto-click. */
 object AppControl {
-    const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
     private val validPackage = Regex("^[A-Za-z0-9_.]+$")
 
-    fun isShizukuInstalled(context: Context): Boolean = try {
-        context.packageManager.getPackageInfo(SHIZUKU_PACKAGE, 0)
-        true
-    } catch (e: PackageManager.NameNotFoundException) {
-        false
-    }
+    fun method(): ControlMethod =
+        if (ClickService.instance != null) ControlMethod.AUTO_CLICK else ControlMethod.NONE
 
-    /** Shizuku (invizibil) are prioritate; altfel auto-click prin Accesibilitate. */
-    fun method(): ControlMethod = when {
-        Shell.hasPermission() -> ControlMethod.SHIZUKU
-        ClickService.instance != null -> ControlMethod.AUTO_CLICK
-        else -> ControlMethod.NONE
-    }
-
-    /**
-     * Oprește forțat o aplicație. Cu auto-click, sarcina intră la coadă și se face
-     * cât ecranul e deblocat. [allowClicks] = false: doar metoda invizibilă (Shizuku).
-     */
-    fun forceStop(packageName: String, allowClicks: Boolean = true): Boolean {
-        if (!validPackage.matches(packageName)) return false
-        return when (method()) {
-            ControlMethod.SHIZUKU -> Shell.run("am force-stop $packageName")
-            ControlMethod.AUTO_CLICK ->
-                allowClicks && ClickService.instance?.enqueue(ClickTask.ForceStop(packageName)) == true
-            ControlMethod.NONE -> false
-        }
-    }
+    /** Oprește forțat o aplicație: sarcina intră la coadă și se face cât ecranul e deblocat. */
+    fun forceStop(packageName: String): Boolean =
+        validPackage.matches(packageName) &&
+            ClickService.instance?.enqueue(ClickTask.ForceStop(packageName)) == true
 
     /** true = „Restricted” în pagina Battery a aplicației; false = „Optimized”. */
-    fun setRestricted(packageName: String, restricted: Boolean): Boolean {
-        if (!validPackage.matches(packageName)) return false
-        return when (method()) {
-            ControlMethod.SHIZUKU -> Shell.run(
-                "cmd appops set $packageName RUN_ANY_IN_BACKGROUND ${if (restricted) "ignore" else "allow"}"
-            )
-            ControlMethod.AUTO_CLICK ->
-                ClickService.instance?.enqueue(ClickTask.Battery(packageName, restricted)) == true
-            ControlMethod.NONE -> false
-        }
-    }
-
-    /** Permisiunea avansată pentru moduri, acordată prin Shizuku în loc de calculator. */
-    fun grantSecureSettings(context: Context): Boolean =
-        Shell.run("pm grant ${context.packageName} android.permission.WRITE_SECURE_SETTINGS")
+    fun setRestricted(packageName: String, restricted: Boolean): Boolean =
+        validPackage.matches(packageName) &&
+            ClickService.instance?.enqueue(ClickTask.Battery(packageName, restricted)) == true
 
     /** Aplicații pe care nu le atingem niciodată. */
     fun protectedPackages(context: Context): Set<String> {
-        val result = hashSetOf(context.packageName, SHIZUKU_PACKAGE, "com.android.systemui", "com.android.settings")
+        val result = hashSetOf(context.packageName, "com.android.systemui", "com.android.settings")
         result += UltraHome.defaultApps(context)
         context.packageManager.resolveActivity(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
@@ -158,8 +57,8 @@ object AppControl {
     fun applyRestrictions(packages: Collection<String>, restricted: Boolean): Int =
         packages.count { setRestricted(it, restricted) }
 
-    fun stopAllNow(context: Context, allowClicks: Boolean = true): Int =
-        if (method() == ControlMethod.NONE) 0 else targets(context).count { forceStop(it, allowClicks) }
+    fun stopAllNow(context: Context): Int =
+        if (method() == ControlMethod.NONE) 0 else targets(context).count { forceStop(it) }
 
     /** Pornește sau oprește serviciul de oprire automată, după setare. */
     fun updateGuard(context: Context) {

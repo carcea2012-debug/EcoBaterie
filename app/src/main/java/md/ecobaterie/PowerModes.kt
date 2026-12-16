@@ -201,9 +201,6 @@ object PowerModes {
         }
 
         Prefs(ctx).mode = mode
-        // În Ultra oprim imediat și aplicațiile controlate, dar doar invizibil (Shizuku),
-        // ca să nu apară pagini de Setări peste ce faci (ex. Ultra automat la căldură).
-        if (mode == PowerMode.ULTRA) AppControl.stopAllNow(ctx, allowClicks = false)
         return ApplyResult(mode, applied.clean(), restored, needsAdvanced.clean(), failed.clean())
     }
 

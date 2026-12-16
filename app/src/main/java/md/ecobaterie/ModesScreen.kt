@@ -399,8 +399,6 @@ private fun ResultCard(r: ApplyResult) {
 private fun AdvancedCard(granted: Boolean, onChanged: () -> Unit) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    val shizuku = rememberShizukuState()
-    var message by remember { mutableStateOf<String?>(null) }
     ElevatedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Permisiune avansată *", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -417,24 +415,7 @@ private fun AdvancedCard(granted: Boolean, onChanged: () -> Unit) {
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Text(
-                    "Varianta A, fără calculator, prin Shizuku:",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                ShizukuSetup(shizuku) { message = it }
-                if (shizuku.connected) {
-                    Button(onClick = {
-                        val ok = AppControl.grantSecureSettings(context)
-                        message = if (ok) "Gata! Permisiunea avansată e activă. Atinge modul activ ca să-l reaplici."
-                        else "Nu a mers. Repornește Shizuku și încearcă din nou."
-                        onChanged()
-                    }) { Text("Acordă permisiunea prin Shizuku") }
-                }
-                message?.let {
-                    Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
-                }
-                Text(
-                    "Varianta B, de pe un calculator:",
+                    "Se face de pe un calculator:",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
                 )

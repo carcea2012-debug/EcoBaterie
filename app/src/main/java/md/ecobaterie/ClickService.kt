@@ -110,6 +110,9 @@ class ClickService : AccessibilityService() {
         )
         private val OPTIMIZED = listOf("Optimized", "Optimizat", "Optimizată", "Оптимизировано")
         private val CLOSE = listOf("Close", "Închide", "Închidere", "Закрыть")
+        private val NAV_UP = listOf(
+            "Navigate up", "Back", "Înapoi", "Navigare în sus", "Navigați în sus", "Перейти вверх", "Назад",
+        )
 
         private const val NOTIFY_CHANNEL = "auto_click_done"
         private const val NOTIFY_ID = 3001
@@ -197,7 +200,11 @@ class ClickService : AccessibilityService() {
                     // O singură captură pe tot lotul; acoperirea apare înainte de Setări.
                     val shot = captureScreen()
                     batchShot = shot
-                    coverRect = if (shot != null && popupState() == POPUP_WORKS) coverAround(popupRequestRect()) else null
+                    coverRect = if (shot != null && popupState() == POPUP_WORKS) {
+                        coverAround(savedPopupBounds() ?: popupRequestRect())
+                    } else {
+                        null
+                    }
                     showCover(coverRect, shot, text)
                     showRing()
                     coverShown = true
@@ -256,6 +263,13 @@ class ClickService : AccessibilityService() {
         return state
     }
 
+    private fun savedPopupBounds(): Rect? =
+        clickPrefs().getString("popup_bounds", null)?.let { Rect.unflattenFromString(it) }
+
+    private fun savePopupBounds(bounds: Rect) {
+        clickPrefs().edit().putString("popup_bounds", bounds.flattenToString()).apply()
+    }
+
     private fun savePopupState(state: Int) {
         clickPrefs().edit().putInt("popup", state).putLong("popup_at", System.currentTimeMillis()).apply()
     }
@@ -288,8 +302,8 @@ class ClickService : AccessibilityService() {
     /** Unde cerem pop-up-ul: mic, sus la mijloc, chiar sub cameră. */
     private fun popupRequestRect(): Rect {
         val screen = screenBounds()
-        val width = (screen.width() * 0.5f).toInt()
-        val height = (screen.height() * 0.32f).toInt()
+        val width = (screen.width() * 0.36f).toInt()
+        val height = (screen.height() * 0.22f).toInt()
         val left = (screen.width() - width) / 2
         val top = cameraRect().bottom + dp(12f)
         return Rect(left, top, left + width, top + height)
@@ -543,12 +557,12 @@ class ClickService : AccessibilityService() {
         if (!openAppInfo(packageName)) return false
         val button = waitFor(4_000) { findExact(FORCE_STOP) }
         if (button == null) {
-            back()
+            closeSettings(1)
             return false
         }
         val target = clickableOf(button)
         if (target == null || !target.isEnabled) {
-            back() // aplicația e deja oprită
+            closeSettings(1) // aplicația e deja oprită
             return false
         }
         target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
@@ -557,7 +571,7 @@ class ClickService : AccessibilityService() {
         }
         val ok = confirm?.let { clickableOf(it)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) } == true
         Thread.sleep(500)
-        back()
+        closeSettings(1)
         return ok
     }
 
@@ -572,7 +586,7 @@ class ClickService : AccessibilityService() {
             Thread.sleep(500)
         }
         if (battery == null) {
-            back()
+            closeSettings(1)
             return false
         }
         clickableOf(battery)?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
@@ -582,9 +596,7 @@ class ClickService : AccessibilityService() {
             ok = clickableOf(option)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
             Thread.sleep(600)
         }
-        back()
-        Thread.sleep(400)
-        back()
+        closeSettings(2)
         return ok
     }
 
@@ -616,6 +628,9 @@ class ClickService : AccessibilityService() {
             return false
         }
 
+        // Cât mai repede: aflăm unde a apărut fereastra și mutăm acoperirea peste ea.
+        if (tryPopup) waitFor(1_500) { settingsWindowBounds()?.takeIf { !it.isEmpty } }?.let { handleBounds(it) }
+
         val ok = if (label == null) {
             Thread.sleep(1_200)
             true
@@ -623,22 +638,23 @@ class ClickService : AccessibilityService() {
             waitFor(4_000) { findExact(listOf(label)) } != null
         }
 
-        if (tryPopup) {
-            val bounds = settingsWindowBounds()
-            if (bounds != null && !bounds.isEmpty) {
-                val isPopup = bounds.height() < screenBounds().height() * 0.8f
-                savePopupState(if (isPopup) POPUP_WORKS else POPUP_REFUSED)
-                popupMode = isPopup
-                val covered = coverRect
-                if (!isPopup && covered != null) {
-                    moveCover(null) // telefonul a deschis pe tot ecranul: acoperim tot
-                } else if (isPopup && covered != null && !covered.contains(bounds)) {
-                    moveCover(coverAround(bounds))
-                }
-            }
-        }
-        if (!ok) back()
+        if (tryPopup) settingsWindowBounds()?.takeIf { !it.isEmpty }?.let { handleBounds(it) }
+        if (!ok) closeSettings(1)
         return ok
+    }
+
+    /** Pop-up sau tot ecranul? Ținem minte și potrivim acoperirea. */
+    private fun handleBounds(bounds: Rect) {
+        val isPopup = bounds.height() < screenBounds().height() * 0.8f
+        savePopupState(if (isPopup) POPUP_WORKS else POPUP_REFUSED)
+        popupMode = isPopup
+        if (isPopup) savePopupBounds(bounds)
+        val covered = coverRect
+        if (!isPopup && covered != null) {
+            moveCover(null) // telefonul a deschis pe tot ecranul: acoperim tot
+        } else if (isPopup && covered != null && !covered.contains(bounds)) {
+            moveCover(coverAround(bounds))
+        }
     }
 
     private fun appLabel(packageName: String): String? = try {
@@ -706,18 +722,41 @@ class ClickService : AccessibilityService() {
     }
 
     /**
-     * „Înapoi” doar dacă Setările sunt fereastra activă. În modul pop-up, dacă între timp
-     * ai atins aplicația ta, nu apăsăm Înapoi în ea: închidem pop-up-ul din butonul lui.
+     * O pagină înapoi în Setări. În pop-up apăsăm săgeata „←” din pagină (merge oriunde ar fi
+     * focusul, deci nu atinge aplicația ta); pe tot ecranul folosim „Înapoi” obișnuit.
      */
-    private fun back() {
+    private fun pageBack() {
         if (popupMode) {
-            val active = rootInActiveWindow?.packageName?.toString()
-            if (active == null || !active.contains("settings", ignoreCase = true)) {
-                findExact(CLOSE)?.let { clickableOf(it)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
-                return
+            val up = findExact(NAV_UP)
+            if (up != null && clickableOf(up)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) return
+        }
+        val active = rootInActiveWindow?.packageName?.toString()
+        if (active != null && active.contains("settings", ignoreCase = true)) {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+        } else {
+            findExact(CLOSE)?.let { clickableOf(it)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+        }
+    }
+
+    private fun popupWindowOpen(): Boolean {
+        val bounds = settingsWindowBounds() ?: return false
+        return !bounds.isEmpty && bounds.height() < screenBounds().height() * 0.8f
+    }
+
+    /** Închide paginile deschise de noi; în pop-up verifică să fi dispărut de tot. */
+    private fun closeSettings(pages: Int) {
+        repeat(pages) {
+            pageBack()
+            Thread.sleep(450)
+        }
+        if (popupMode) {
+            var tries = 0
+            while (tries < 3 && popupWindowOpen()) {
+                pageBack()
+                Thread.sleep(450)
+                tries++
             }
         }
-        performGlobalAction(GLOBAL_ACTION_BACK)
     }
 
     private fun <T> waitFor(timeoutMs: Long, block: () -> T?): T? {

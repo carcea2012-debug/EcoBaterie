@@ -26,7 +26,6 @@
 
     <!-- Ca să putem afișa numele și iconița aplicațiilor din listă -->
     <queries>
-        <package android:name="moe.shizuku.privileged.api" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
@@ -82,7 +81,7 @@
                 android:value="Oprește automat aplicațiile alese de utilizator după ce le închide, pentru economisirea bateriei." />
         </service>
 
-        <!-- Auto-click: apasă „Force stop” / „Restricted” în Setări, fără Shizuku -->
+        <!-- Auto-click: apasă „Force stop” / „Restricted” în Setări -->
         <service
             android:name=".ClickService"
             android:exported="true"
@@ -106,13 +105,5 @@
             </intent-filter>
         </receiver>
 
-        <!-- Primește conexiunea de la aplicația Shizuku -->
-        <provider
-            android:name="rikka.shizuku.ShizukuProvider"
-            android:authorities="${applicationId}.shizuku"
-            android:enabled="true"
-            android:exported="true"
-            android:multiprocess="false"
-            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
     </application>
 </manifest>
